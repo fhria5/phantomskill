@@ -53,7 +53,8 @@ your mileage will vary. Full reports are in `docs/`.
 
 Honest limits: the scan is static analysis, so passing is not a guarantee
 of safety. Some legitimate skills will be quarantined — on our pinned
-starter repositories the quarantine rate is 23.5%, mostly hard rules
+starter repositories the quarantine rate is 23.5% after installing the
+curated baselines (about half without them), mostly hard rules
 firing on skills that legitimately mention credentials or shell access;
 the human override exists for exactly that. Dependency vulnerability
 checking runs offline against a local fallback, not a live CVE database,
