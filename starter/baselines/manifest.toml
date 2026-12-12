@@ -1,0 +1,153 @@
+# Manifest baseline kurasi starter PhantomSkill.
+# Terikat repo + commit + content_hash. Isi berubah = baseline kedaluwarsa, tinjau ulang.
+# Baseline kiriman penulis skill tidak pernah dipakai.
+
+[[baselines]]
+repo = "anthropics-skills"
+url = "https://github.com/anthropics/skills"
+commit = "c82f95bc9d46711013adb11f692bcd915f559ce0"
+skill = "algorithmic-art"
+content_hash = "8c15717769d76330df4387b85402a3754d858b97749ae259d3365ea9ea394f89"
+baseline = "anthropics-skills/algorithmic-art.yaml"
+entries = 1
+reviewed_at = "2026-12-12"
+
+[[baselines]]
+repo = "anthropics-skills"
+url = "https://github.com/anthropics/skills"
+commit = "c82f95bc9d46711013adb11f692bcd915f559ce0"
+skill = "canvas-design"
+content_hash = "b958beb4e89a524215b7a5b5f2aa3e0d8b49ba516b74b5fcd704b1d48addad67"
+baseline = "anthropics-skills/canvas-design.yaml"
+entries = 0
+reviewed_at = "2026-12-12"
+
+[[baselines]]
+repo = "anthropics-skills"
+url = "https://github.com/anthropics/skills"
+commit = "c82f95bc9d46711013adb11f692bcd915f559ce0"
+skill = "discernment-nudge"
+content_hash = "6fbd10303ba9de60e09d2087fef5cbd8de621cec530264928103c1989e48a0bd"
+baseline = "anthropics-skills/discernment-nudge.yaml"
+entries = 1
+reviewed_at = "2026-12-12"
+
+[[baselines]]
+repo = "anthropics-skills"
+url = "https://github.com/anthropics/skills"
+commit = "c82f95bc9d46711013adb11f692bcd915f559ce0"
+skill = "frontend-design"
+content_hash = "7e9c2af00fd5b3144f49ce6fb1b16037b392ab9c2f049423b0b6114d99381ba2"
+baseline = "anthropics-skills/frontend-design.yaml"
+entries = 1
+reviewed_at = "2026-12-12"
+
+[[baselines]]
+repo = "anthropics-skills"
+url = "https://github.com/anthropics/skills"
+commit = "c82f95bc9d46711013adb11f692bcd915f559ce0"
+skill = "pdf"
+content_hash = "e7395391ac2391042edeafe61d95a8c551c43cbba18cbad97441852089c81584"
+baseline = "anthropics-skills/pdf.yaml"
+entries = 1
+reviewed_at = "2026-12-12"
+
+[[baselines]]
+repo = "anthropics-skills"
+url = "https://github.com/anthropics/skills"
+commit = "c82f95bc9d46711013adb11f692bcd915f559ce0"
+skill = "slack-gif-creator"
+content_hash = "4d8f2d75bc0f0ff84efe56ee3abf91ac9ae14a892b48c32f0222df14c6eb96fb"
+baseline = "anthropics-skills/slack-gif-creator.yaml"
+entries = 1
+reviewed_at = "2026-12-12"
+
+[[baselines]]
+repo = "anthropics-skills"
+url = "https://github.com/anthropics/skills"
+commit = "c82f95bc9d46711013adb11f692bcd915f559ce0"
+skill = "theme-factory"
+content_hash = "50bc5c8d91691c22c80aa3a77d437243398121a724531737530f4ed30cddf879"
+baseline = "anthropics-skills/theme-factory.yaml"
+entries = 1
+reviewed_at = "2026-12-12"
+
+[[baselines]]
+repo = "anthropics-skills"
+url = "https://github.com/anthropics/skills"
+commit = "c82f95bc9d46711013adb11f692bcd915f559ce0"
+skill = "web-artifacts-builder"
+content_hash = "0f102ba19f13b4deb19f2248a5014952d2af1521129a5a0e4f3d805f74632b75"
+baseline = "anthropics-skills/web-artifacts-builder.yaml"
+entries = 0
+reviewed_at = "2026-12-12"
+
+[[baselines]]
+repo = "anthropics-skills"
+url = "https://github.com/anthropics/skills"
+commit = "c82f95bc9d46711013adb11f692bcd915f559ce0"
+skill = "webapp-testing"
+content_hash = "abfaf4cc6cf572346e22fed42dc0cfaacd2f64c5d9667f44a94b02ea0d3b1342"
+baseline = "anthropics-skills/webapp-testing.yaml"
+entries = 3
+reviewed_at = "2026-12-12"
+
+[[baselines]]
+repo = "obra-superpowers"
+url = "https://github.com/obra/superpowers"
+commit = "22f0b463e7a5e579904dd6211a520321035526f7"
+skill = "brainstorming"
+content_hash = "e4bb93254e14486d0a543ff86ca65b4531a7f7cb406fd60fc96dc481952ec6a2"
+baseline = "obra-superpowers/brainstorming.yaml"
+entries = 4
+reviewed_at = "2026-12-12"
+
+[[baselines]]
+repo = "obra-superpowers"
+url = "https://github.com/obra/superpowers"
+commit = "22f0b463e7a5e579904dd6211a520321035526f7"
+skill = "diagnosing-superpowers"
+content_hash = "41d5660b88d14facf891305fc9d0edf6ceca4ce642679d449b7b03d64ad3471c"
+baseline = "obra-superpowers/diagnosing-superpowers.yaml"
+entries = 2
+reviewed_at = "2026-12-12"
+
+[[baselines]]
+repo = "obra-superpowers"
+url = "https://github.com/obra/superpowers"
+commit = "22f0b463e7a5e579904dd6211a520321035526f7"
+skill = "executing-plans"
+content_hash = "165ceffeceac8d32e818120cd2f7ab4986d255433ed36ea5d6da56e7cc004989"
+baseline = "obra-superpowers/executing-plans.yaml"
+entries = 1
+reviewed_at = "2026-12-12"
+
+[[baselines]]
+repo = "obra-superpowers"
+url = "https://github.com/obra/superpowers"
+commit = "22f0b463e7a5e579904dd6211a520321035526f7"
+skill = "subagent-driven-development"
+content_hash = "34eccdc358aa26f8671c71af54ad729ab709a2c41d4c9391e7903d1da3542d65"
+baseline = "obra-superpowers/subagent-driven-development.yaml"
+entries = 2
+reviewed_at = "2026-12-12"
+
+[[baselines]]
+repo = "obra-superpowers"
+url = "https://github.com/obra/superpowers"
+commit = "22f0b463e7a5e579904dd6211a520321035526f7"
+skill = "using-superpowers"
+content_hash = "bcdbc241f63b69c68e66b9168012dc703ef955ac381a955a72aa2c0f256495bc"
+baseline = "obra-superpowers/using-superpowers.yaml"
+entries = 3
+reviewed_at = "2026-12-12"
+
+[[baselines]]
+repo = "obra-superpowers"
+url = "https://github.com/obra/superpowers"
+commit = "22f0b463e7a5e579904dd6211a520321035526f7"
+skill = "writing-skills"
+content_hash = "9ca4cdbef07abe834a36aeed5434f0afed6d3679dab61041e0ba9cf9a99ea425"
+baseline = "obra-superpowers/writing-skills.yaml"
+entries = 7
+reviewed_at = "2026-12-12"

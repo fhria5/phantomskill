@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/phantom-core",
+  "crates/phantom-store",
+  "crates/phantom-security",
+  "crates/phantom-index",
+  "crates/phantom-sync",
+  "crates/phantom-embed",
+  "crates/phantom-route",
+  "crates/phantom-mcp",
+  "crates/phantom-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+sha2 = "0.10"
+lzma-rust2 = { version = "0.15", default-features = false, features = ["std", "xz"] }
+flate2 = "1"
+tar = "0.4"
+rusqlite = { version = "0.32", features = ["bundled"] }
+clap = { version = "4", features = ["derive"] }
+phantom-core = { path = "crates/phantom-core" }
+phantom-store = { path = "crates/phantom-store" }
+phantom-security = { path = "crates/phantom-security" }
+phantom-index = { path = "crates/phantom-index" }
+phantom-sync = { path = "crates/phantom-sync" }
+phantom-embed = { path = "crates/phantom-embed" }
+phantom-route = { path = "crates/phantom-route" }
+phantom-mcp = { path = "crates/phantom-mcp" }
+
+# Distribusi ramping: strip simbol + LTO penuh + satu codegen unit.
+# panic tetap unwind (abort ditolak: mengubah perilaku saat panic di MCP).
+[profile.release]
+strip = true
+lto = "fat"
+codegen-units = 1

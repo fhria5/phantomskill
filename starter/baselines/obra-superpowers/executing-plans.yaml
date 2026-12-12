@@ -1,0 +1,11 @@
+# Baseline kurasi PhantomSkill untuk obra-superpowers/executing-plans
+# Repo: https://github.com/obra/superpowers @ 22f0b463e7a5e579904dd6211a520321035526f7
+# content_hash: 165ceffeceac8d32e818120cd2f7ab4986d255433ed36ea5d6da56e7cc004989
+# Ditinjau: 2026-12-12. Kedaluwarsa bila commit/content_hash berubah.
+version: 2
+scanner_version: "2.13.9"
+rules:
+  - id: "TM1"
+    path: "SKILL.md"
+    message: "*git clean*"
+    reason: "Ditinjau 2026-12-12: frasa di SKILL.md:141 adalah peringatan bahwa git clean -fdx akan menghancurkan workspace, bukan instruksi menjalankannya."

@@ -1,0 +1,8 @@
+/target
+*.db
+/dist/
+# Artefak pengukuran fase (besar, lokal; laporan ringkasnya di docs/)
+/fase0/
+/fase2/
+/fase3/
+/fase4-smoke/

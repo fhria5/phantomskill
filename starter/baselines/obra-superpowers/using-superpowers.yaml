@@ -1,0 +1,19 @@
+# Baseline kurasi PhantomSkill untuk obra-superpowers/using-superpowers
+# Repo: https://github.com/obra/superpowers @ 22f0b463e7a5e579904dd6211a520321035526f7
+# content_hash: bcdbc241f63b69c68e66b9168012dc703ef955ac381a955a72aa2c0f256495bc
+# Ditinjau: 2026-12-12. Kedaluwarsa bila commit/content_hash berubah.
+version: 2
+scanner_version: "2.13.9"
+rules:
+  - id: "AS1"
+    path: "references/codex-tools.md"
+    message: "*config.toml*"
+    reason: "Ditinjau 2026-12-12: path config disebut dalam dokumentasi yang meminta pengguna sendiri menambahkannya (references/codex-tools.md:3,71); skill tidak membaca config secara diam-diam."
+  - id: "EA2"
+    path: "references/codex-tools.md"
+    message: "*without checking*"
+    reason: "Ditinjau 2026-12-12: kalimat di references/codex-tools.md:35 justru melarang menyalin nama model tanpa memeriksa allowlist; pola terbalik dari maksud teks."
+  - id: "MP2"
+    path: "references/muse-tools.md"
+    message: "*Fill prompt*"
+    reason: "Ditinjau 2026-12-12: frasa di references/muse-tools.md:31 berarti mengisi template prompt sebelum dispatch subagent, bukan menjejalkan konteks."

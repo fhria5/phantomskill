@@ -1,0 +1,11 @@
+# Starter developer — daftar alamat repo kurasi, BUKAN bundel skill.
+# Skill diambil dari GitHub saat sync dan wajib lolos gerbang keamanan.
+profile = "developer"
+
+[[repos]]
+slug = "anthropics-skills"
+url = "https://github.com/anthropics/skills"
+
+[[repos]]
+slug = "obra-superpowers"
+url = "https://github.com/obra/superpowers"

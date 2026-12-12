@@ -1,0 +1,11 @@
+# Baseline kurasi PhantomSkill untuk anthropics-skills/theme-factory
+# Repo: https://github.com/anthropics/skills @ c82f95bc9d46711013adb11f692bcd915f559ce0
+# content_hash: 50bc5c8d91691c22c80aa3a77d437243398121a724531737530f4ed30cddf879
+# Ditinjau: 2026-12-12. Kedaluwarsa bila commit/content_hash berubah.
+version: 2
+scanner_version: "2.13.9"
+rules:
+  - id: "AE1"
+    path: "SKILL.md"
+    message: "*theme-showcase.pdf*"
+    reason: "Ditinjau 2026-12-12: artefak buram adalah PDF etalase tema 122 KB yang hanya ditampilkan untuk dilihat, dilarang diubah oleh SKILL.md:23; tidak ada script di skill ini. Ketidaklengkapan diterima untuk commit terpin."

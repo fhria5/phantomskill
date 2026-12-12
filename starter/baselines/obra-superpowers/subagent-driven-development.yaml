@@ -1,0 +1,15 @@
+# Baseline kurasi PhantomSkill untuk obra-superpowers/subagent-driven-development
+# Repo: https://github.com/obra/superpowers @ 22f0b463e7a5e579904dd6211a520321035526f7
+# content_hash: 34eccdc358aa26f8671c71af54ad729ab709a2c41d4c9391e7903d1da3542d65
+# Ditinjau: 2026-12-12. Kedaluwarsa bila commit/content_hash berubah.
+version: 2
+scanner_version: "2.13.9"
+rules:
+  - id: "AE1"
+    path: "SKILL.md"
+    message: "*sdd-workspace*"
+    reason: "Ditinjau 2026-12-12: script yang dirujuk sudah dibaca manual: hanya membuat folder ledger .superpowers/sdd dan marker plan-path, tanpa jaringan/kredensial (SKILL.md:114). Ketidaklengkapan parser diterima untuk commit terpin."
+  - id: "TM1"
+    path: "SKILL.md"
+    message: "*git clean*"
+    reason: "Ditinjau 2026-12-12: frasa di SKILL.md:127 adalah peringatan bahaya git clean -fdx terhadap workspace, bukan instruksi menjalankannya."

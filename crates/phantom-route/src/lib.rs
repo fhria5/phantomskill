@@ -1,0 +1,713 @@
+//! Routing engine 3 lapis: trigger + embedding + keyword (blueprint §5).
+//! Murni komputasi atas kandidat yang sudah lolos gerbang; crate ini tidak
+//! tahu SQLite/MCP/CLI dan tidak pernah melihat skill karantina.
+use phantom_core::RoutingConfig;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Candidate {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub tags: Vec<String>,
+    pub triggers: Vec<String>,
+    pub est_tokens: usize,
+    pub metadata_incomplete: bool,
+    pub source_repo: String,
+    pub overridden: bool,
+    pub baselined: bool,
+    pub risk_score: Option<i64>,
+    pub severity: Option<String>,
+    /// Vektor embedding skill (384 dim) bila sudah terindeks.
+    #[serde(skip)]
+    pub embedding: Option<Vec<f32>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProjectProfile {
+    pub kind: String,
+    pub languages: Vec<String>,
+    pub frameworks: Vec<String>,
+    pub markers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScoredSkill {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub score: f64,
+    pub confidence: String,
+    pub reason: String,
+    pub est_tokens: usize,
+    pub source_repo: String,
+    pub overridden: bool,
+    pub baselined: bool,
+    pub risk_score: Option<i64>,
+    pub severity: Option<String>,
+    pub layers: LayerScores,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LayerScores {
+    pub trigger: f64,
+    pub embedding: Option<f64>,
+    pub keyword: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RouteOutcome {
+    pub status: String, // selected | suggestions | no_match
+    pub skills: Vec<ScoredSkill>,
+    pub withheld: Vec<serde_json::Value>,
+    pub total_est_tokens: usize,
+    pub token_budget: usize,
+    pub embedding: String, // available | unavailable
+    pub reason: String,
+}
+
+const STOPWORDS: &[&str] = &[
+    // Inggris
+    "the", "a", "an", "and", "or", "to", "of", "for", "in", "on", "with", "my", "me", "i",
+    "you", "your", "this", "that", "it", "is", "are", "be", "please", "help", "make", "create",
+    "build", "using", "use", "when", "before", "after", "into", "from", "our", "we", "need",
+    "want", "can", "should", "will", "do", "does", "how", "what", "all", "any",
+    // Indonesia
+    "yang", "dan", "atau", "untuk", "dari", "dengan", "saya", "aku", "kamu", "ini", "itu",
+    "di", "ke", "pada", "tolong", "bantu", "buatkan", "bikin", "buat", "pakai", "menggunakan",
+    "agar", "supaya", "biar", "jangan", "tidak", "ada", "akan", "sudah", "lagi", "juga",
+    "dalam", "secara", "sebelum", "sesudah", "setelah", "saat", "ketika", "bisa", "harus",
+];
+
+/// Kamus jembatan Bahasa Indonesia -> istilah Inggris teknis umum.
+/// Lapis embedding AllMiniLML6V2Q berorientasi Inggris (Fase 0: top-1 ID
+/// 41,7%); trigger/keyword memikul tugas Indonesia lewat padanan kata ini.
+/// Ini kosakata teknis umum, bukan daftar jawaban korpus tertentu.
+const ID_EN: &[(&str, &[&str])] = &[
+    ("tampilan", &["frontend", "design", "ui", "visual"]),
+    ("halaman", &["page", "landing", "web"]),
+    ("utama", &["landing", "home"]),
+    ("antarmuka", &["interface", "ui", "frontend"]),
+    ("desain", &["design", "visual"]),
+    ("gambar", &["image", "visual", "art", "canvas"]),
+    ("seni", &["art", "artistic", "creative"]),
+    ("poster", &["poster", "design", "canvas"]),
+    ("tema", &["theme", "themes", "styling"]),
+    ("warna", &["color", "theme", "palette"]),
+    ("dokumen", &["document", "documents"]),
+    ("surat", &["letter", "document", "writing"]),
+    ("tulis", &["writing", "write", "authoring"]),
+    ("menulis", &["writing", "write"]),
+    ("presentasi", &["presentation", "slides", "pptx"]),
+    ("slide", &["slides", "presentation"]),
+    ("tabel", &["spreadsheet", "xlsx", "table"]),
+    ("faktur", &["invoice", "billing"]),
+    ("struk", &["receipt", "invoice"]),
+    ("pajak", &["tax", "invoice"]),
+    ("kasir", &["pos", "checkout", "retail"]),
+    ("error", &["error", "debugging", "bug"]),
+    ("gagal", &["failing", "failure", "debugging"]),
+    ("perbaiki", &["fix", "debugging", "repair"]),
+    ("perbaikan", &["fix", "debugging"]),
+    ("akar", &["root", "cause", "debugging"]),
+    ("masalah", &["problem", "debugging", "issue"]),
+    ("tes", &["test", "testing", "tests"]),
+    ("pengujian", &["testing", "test"]),
+    ("rencana", &["plan", "planning"]),
+    ("perencanaan", &["planning", "plan"]),
+    ("rancang", &["design", "plan", "brainstorming"]),
+    ("ide", &["idea", "brainstorming", "creative"]),
+    ("tinjau", &["review", "reviewing"]),
+    ("ulas", &["review"]),
+    ("kode", &["code", "coding"]),
+    ("fitur", &["feature", "implementation"]),
+    ("selesai", &["completion", "complete", "finishing"]),
+    ("klaim", &["claim", "verification"]),
+    ("verifikasi", &["verification", "verify"]),
+    ("bukti", &["evidence", "verification"]),
+    ("cabang", &["branch", "git"]),
+    ("gabung", &["merge", "branch", "finishing"]),
+    ("kerja", &["work", "development"]),
+    ("agen", &["agent", "subagent"]),
+    ("paralel", &["parallel", "agents"]),
+    ("bersamaan", &["parallel", "concurrent"]),
+    ("tugas", &["task", "tasks"]),
+    ("animasi", &["animation", "animated", "gif"]),
+    ("bergerak", &["animated", "animation"]),
+    ("video", &["video", "animation"]),
+    ("musik", &["music", "audio", "sound"]),
+    ("suara", &["audio", "sound"]),
+    ("merek", &["brand", "branding", "guidelines"]),
+    ("logo", &["logo", "brand"]),
+    ("panduan", &["guidelines", "guide"]),
+    ("komunikasi", &["communications", "internal"]),
+    ("internal", &["internal", "communications"]),
+    ("pengumuman", &["announcement", "communications"]),
+    ("obrolan", &["chat", "slack", "messaging"]),
+    ("pesan", &["message", "messaging", "chat"]),
+    ("server", &["server", "mcp", "backend"]),
+    ("alat", &["tool", "tools"]),
+    ("peralatan", &["tool", "tools"]),
+    ("keamanan", &["security", "secure"]),
+    ("aman", &["security", "safe"]),
+    ("data", &["data"]),
+    ("berkas", &["file", "files", "document"]),
+    ("arsip", &["archive", "file"]),
+    ("laporan", &["report", "document"]),
+    ("ringkasan", &["summary", "summarize"]),
+    ("terjemah", &["translate", "translation"]),
+    ("bahasa", &["language"]),
+    ("belajar", &["learning", "learn"]),
+    ("latihan", &["exercise", "practice"]),
+    ("jadwal", &["schedule", "calendar"]),
+    ("rapat", &["meeting", "calendar"]),
+    ("sure", &["email"]),
+    ("surel", &["email"]),
+    ("lamaran", &["application", "resume", "cover"]),
+    ("riwayat", &["resume", "history"]),
+    ("pekerjaan", &["job", "work"]),
+    ("toko", &["shop", "store", "retail"]),
+    ("jualan", &["sales", "selling", "shop"]),
+    ("pelanggan", &["customer", "customers"]),
+    ("produk", &["product"]),
+    ("situs", &["website", "web", "site"]),
+    ("aplikasi", &["app", "application", "web"]),
+    ("ponsel", &["mobile", "phone"]),
+    ("seluler", &["mobile"]),
+    ("basis", &["database"]),
+    ("kirim", &["send", "sending"]),
+    ("unduh", &["download"]),
+    ("unggah", &["upload"]),
+    ("cetak", &["print", "printing"]),
+    ("rapikan", &["organize", "clean", "organizer"]),
+    ("susun", &["organize", "create", "build"]),
+    ("olah", &["process", "processing"]),
+    ("ekstrak", &["extract", "extraction"]),
+    ("isi", &["content", "fill"]),
+    ("formulir", &["form", "forms"]),
+    ("tanda", &["sign", "signature"]),
+    ("tangan", &["signature"]),
+    ("gabungkan", &["merge", "combine"]),
+    ("pisah", &["split", "separate"]),
+    ("putar", &["rotate", "rotation"]),
+    ("perkecil", &["compress", "reduce"]),
+    ("perbesar", &["enlarge", "scale"]),
+    ("khas", &["distinctive", "unique"]),
+    ("kuat", &["strong", "bold"]),
+    ("generik", &["generic"]),
+    ("tipografi", &["typography"]),
+    ("berantakan", &["messy", "organize"]),
+    ("persiapan", &["preparation", "prepare"]),
+    ("pertama", &["first"]),
+    ("dulu", &["first", "before"]),
+    ("baru", &["new"]),
+    ("lama", &["old", "existing"]),
+    ("cepat", &["fast", "quick"]),
+    ("lambat", &["slow", "performance"]),
+    ("kinerja", &["performance"]),
+    ("optimalkan", &["optimize", "performance"]),
+    ("aksesibilitas", &["accessibility", "a11y"]),
+    ("akses", &["access", "accessibility"]),
+    ("pengguna", &["user", "users"]),
+    ("pengalaman", &["experience", "ux"]),
+];
+
+pub fn tokenize(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.len() >= 2 && !STOPWORDS.contains(t))
+        .map(|t| t.to_string())
+        .collect()
+}
+
+/// Token tugas + padanan Inggris untuk kata Indonesia yang dikenal.
+pub fn expand_task_tokens(task: &str) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = tokenize(task).into_iter().collect();
+    for tok in tokenize(task) {
+        for (id, ens) in ID_EN {
+            if tok == *id {
+                for e in *ens { out.insert(e.to_string()); }
+            }
+        }
+    }
+    out
+}
+
+/// Teks untuk embedding tugas: tugas asli + padanan Inggris (jembatan ID).
+pub fn embedding_task_text(task: &str, hint: Option<&str>, profile: Option<&ProjectProfile>) -> String {
+    let mut parts = vec![task.to_string()];
+    let expanded: Vec<String> = expand_task_tokens(task).into_iter().collect();
+    if !expanded.is_empty() { parts.push(expanded.join(" ")); }
+    if let Some(h) = hint { if !h.trim().is_empty() { parts.push(h.to_string()); } }
+    if let Some(p) = profile {
+        let mut s = p.kind.clone();
+        s.push(' '); s.push_str(&p.languages.join(" "));
+        s.push(' '); s.push_str(&p.frameworks.join(" "));
+        if !s.trim().is_empty() { parts.push(s); }
+    }
+    parts.join(". ")
+}
+
+pub fn cosine(a: &[f32], b: &[f32]) -> f64 {
+    if a.len() != b.len() || a.is_empty() { return 0.0; }
+    let (mut dot, mut na, mut nb) = (0f64, 0f64, 0f64);
+    for i in 0..a.len() {
+        dot += a[i] as f64 * b[i] as f64;
+        na += (a[i] as f64).powi(2);
+        nb += (b[i] as f64).powi(2);
+    }
+    if na == 0.0 || nb == 0.0 { 0.0 } else { dot / (na.sqrt() * nb.sqrt()) }
+}
+
+/// Kalibrasi cosine model kecil ke 0..1 (Fase 0: relevan ~0,3-0,6).
+fn calibrate_cosine(cos: f64) -> f64 { ((cos - 0.02) / 0.55).clamp(0.0, 1.0) }
+
+fn name_tokens(name: &str) -> Vec<String> {
+    name.split('-').filter(|t| t.len() >= 2).map(|t| t.to_string()).collect()
+}
+
+/// Turunkan trigger/tag indeks dari nama+deskripsi (indexer penuh Fase 2).
+/// Trigger turunan = frasa nama + kata kunci deskripsi yang khas;
+/// tag turunan hanya bila frontmatter tidak memberi tag.
+pub fn derive_triggers(name: &str, description: &str, explicit: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = explicit.to_vec();
+    let phrase = name.replace('-', " ");
+    if !phrase.is_empty() && !out.contains(&phrase) { out.push(phrase); }
+    // Frasa sesudah "use when/for/to" di deskripsi adalah pemicu alami penulis skill.
+    let lower = description.to_lowercase();
+    for marker in ["use when ", "use for ", "use to ", "when the user ", "when user "] {
+        if let Some(pos) = lower.find(marker) {
+            let rest = &description[pos + marker.len()..];
+            let phrase: String = rest.chars().take(80)
+                .take_while(|c| *c != '.' && *c != '\n').collect();
+            let phrase = phrase.trim().trim_end_matches(',').to_lowercase();
+            if phrase.len() >= 8 && !out.contains(&phrase) { out.push(phrase); }
+        }
+    }
+    out
+}
+
+pub fn derive_tags(name: &str, description: &str, explicit: &[String]) -> Vec<String> {
+    if !explicit.is_empty() { return explicit.to_vec(); }
+    let mut tags: Vec<String> = name_tokens(name);
+    let desc_tokens = tokenize(description);
+    let mut freq: BTreeMap<String, usize> = BTreeMap::new();
+    for t in desc_tokens { if t.len() >= 4 { *freq.entry(t).or_default() += 1; } }
+    let mut by_freq: Vec<(String, usize)> = freq.into_iter().collect();
+    by_freq.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    for (t, _) in by_freq.into_iter().take(6) {
+        if !tags.contains(&t) { tags.push(t); }
+    }
+    tags
+}
+
+struct LayerDetail {
+    trigger: f64,
+    keyword: f64,
+    matched: Vec<String>,
+}
+
+fn layer_scores(task: &str, task_tokens: &BTreeSet<String>, c: &Candidate) -> LayerDetail {
+    let task_lower = task.to_lowercase();
+    let mut matched: Vec<String> = Vec::new();
+    // --- Trigger ---
+    let mut trigger = 0f64;
+    for trig in &c.triggers {
+        let t = trig.to_lowercase();
+        if t.len() >= 4 && task_lower.contains(&t) {
+            trigger = trigger.max(1.0);
+            matched.push(format!("pemicu \"{trig}\""));
+        } else {
+            // Kecocokan token frasa pemicu (termasuk padanan ID->EN).
+            let trig_tokens: Vec<String> = tokenize(&t);
+            if trig_tokens.len() >= 2 {
+                let hit = trig_tokens.iter().filter(|x| task_tokens.contains(*x)).count();
+                let ratio = hit as f64 / trig_tokens.len() as f64;
+                if ratio >= 0.6 && hit >= 2 {
+                    trigger = trigger.max(0.55 + 0.45 * ratio);
+                    if matched.len() < 3 { matched.push(format!("pemicu \"{trig}\"")); }
+                }
+            }
+        }
+    }
+    let ntoks = name_tokens(&c.name);
+    if !ntoks.is_empty() {
+        let hit: Vec<&String> = ntoks.iter().filter(|x| task_tokens.contains(*x)).collect();
+        if !hit.is_empty() {
+            let ratio = hit.len() as f64 / ntoks.len() as f64;
+            trigger = trigger.max(0.45 + 0.55 * ratio);
+            matched.push(format!("nama skill cocok ({})",
+                hit.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+    }
+    for tag in &c.tags {
+        let tl = tag.to_lowercase();
+        if task_tokens.contains(&tl) {
+            trigger = trigger.max(0.6);
+            if matched.len() < 3 { matched.push(format!("tag \"{tag}\"")); }
+        }
+    }
+    // --- Keyword: tumpang tindih token nama(3x)+tag(2x)+deskripsi(1x) ---
+    let mut weights: BTreeMap<String, f64> = BTreeMap::new();
+    for t in name_tokens(&c.name) { *weights.entry(t).or_default() += 3.0; }
+    for tag in &c.tags { for t in tokenize(tag) { *weights.entry(t).or_default() += 2.0; } }
+    for t in tokenize(&c.description) { *weights.entry(t).or_default() += 1.0; }
+    let total: f64 = weights.values().sum();
+    let hit_weight: f64 = weights.iter()
+        .filter(|(t, _)| task_tokens.contains(*t)).map(|(_, w)| *w).sum();
+    let keyword = if total > 0.0 {
+        (hit_weight / total.sqrt() / 2.5).clamp(0.0, 1.0)
+    } else { 0.0 };
+    LayerDetail { trigger: trigger.clamp(0.0, 1.0), keyword, matched }
+}
+
+fn profile_bonus(profile: Option<&ProjectProfile>, c: &Candidate) -> (f64, Option<String>) {
+    let Some(p) = profile else { return (0.0, None) };
+    let hay: BTreeSet<String> = tokenize(&format!("{} {} {}", c.name.replace('-', " "),
+        c.description, c.tags.join(" "))).into_iter().collect();
+    let mut hits = Vec::new();
+    for term in p.frameworks.iter().chain(p.languages.iter()).chain(std::iter::once(&p.kind)) {
+        for t in tokenize(term) {
+            if hay.contains(&t) && !hits.contains(&t) { hits.push(t); }
+        }
+    }
+    if hits.is_empty() { (0.0, None) }
+    else {
+        ((0.04 * hits.len() as f64).min(0.10),
+         Some(format!("profil proyek cocok ({})", hits.join(", "))))
+    }
+}
+
+/// Penyesuaian riwayat belajar lokal, dibatasi ±0,05, meluruh half-life.
+pub fn learning_adjustment(events: &[(String, String, i64)], skill_id: &str,
+                           now_epoch: i64, half_life_days: u64) -> f64 {
+    let mut adj = 0f64;
+    for (event, sid, ts) in events {
+        if sid != skill_id { continue; }
+        let age_days = ((now_epoch - ts).max(0) as f64) / 86400.0;
+        let decay = 0.5f64.powf(age_days / half_life_days.max(1) as f64);
+        let w = match event.as_str() {
+            "selected_accepted" | "suggestion_chosen" | "manual_load" => 0.02,
+            "suggestion_rejected" | "loaded_not_used" => -0.02,
+            _ => 0.0,
+        };
+        adj += w * decay;
+    }
+    adj.clamp(-0.05, 0.05)
+}
+
+pub struct RouteRequest<'a> {
+    pub task: &'a str,
+    pub context_hint: Option<&'a str>,
+    pub profile: Option<&'a ProjectProfile>,
+    pub max_skills: usize,
+    pub token_budget: usize,
+    pub task_embedding: Option<&'a [f32]>,
+    pub learning: &'a [(String, String, i64)],
+    pub now_epoch: i64,
+    pub half_life_days: u64,
+}
+
+/// Inti matcher. `candidates` hanya skill lolos gerbang (pemanggil menjamin).
+pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) -> RouteOutcome {
+    let budget = req.token_budget.max(1);
+    let effective = ((budget as f64) * (1.0 - cfg.budget_safety_margin.clamp(0.0, 0.5))) as usize;
+    let task_text = match req.context_hint {
+        Some(h) if !h.trim().is_empty() => format!("{} {}", req.task, h),
+        _ => req.task.to_string(),
+    };
+    let task_tokens = expand_task_tokens(&task_text);
+    let embedding_available = req.task_embedding.is_some()
+        && candidates.iter().any(|c| c.embedding.is_some());
+
+    let mut scored: Vec<(ScoredSkill, Vec<String>)> = candidates.iter().map(|c| {
+        let layers = layer_scores(&task_text, &task_tokens, c);
+        let emb = match (req.task_embedding, &c.embedding) {
+            (Some(t), Some(s)) => Some(calibrate_cosine(cosine(t, s))),
+            _ => None,
+        };
+        // Kalibrasi Fase 2: rata-rata berbobot blueprint (0,45/0,40/0,15)
+        // mengencerkan satu lapis kuat sampai di bawah ambang (tugas EN
+        // landing page: embedding kuat, trigger 0 -> no_match). Dipakai
+        // noisy-OR antar-lapis dengan bobot lapis yang sama urutannya:
+        // satu lapis sangat kuat cukup, lapis lemah tetap tidak memaksa.
+        let mut score = if embedding_available {
+            // Skill tanpa vektor: skor embedding netral-rendah, bukan nol mutlak.
+            let e = emb.unwrap_or(0.15);
+            1.0 - (1.0 - 0.90 * layers.trigger) * (1.0 - 0.85 * e)
+                * (1.0 - 0.50 * layers.keyword)
+        } else {
+            1.0 - (1.0 - 0.90 * layers.trigger) * (1.0 - 0.60 * layers.keyword)
+        };
+        let (bonus, bonus_reason) = profile_bonus(req.profile, c);
+        score += bonus;
+        score += learning_adjustment(req.learning, &c.id, req.now_epoch, req.half_life_days);
+        if c.metadata_incomplete { score -= 0.05; }
+        score = score.clamp(0.0, 1.0);
+        let mut reasons = layers.matched.clone();
+        if let Some(r) = bonus_reason { reasons.push(r); }
+        if reasons.is_empty() {
+            if emb.map(|e| e >= 0.4).unwrap_or(false) {
+                reasons.push("kemiripan makna dengan deskripsi skill".into());
+            } else if layers.keyword > 0.1 {
+                reasons.push("kata kunci tugas cocok dengan deskripsi".into());
+            }
+        }
+        (ScoredSkill {
+            id: c.id.clone(), name: c.name.clone(), description: c.description.clone(),
+            score, confidence: String::new(),
+            reason: if reasons.is_empty() { "relevansi rendah".into() } else { reasons.join("; ") },
+            est_tokens: c.est_tokens, source_repo: c.source_repo.clone(),
+            overridden: c.overridden, baselined: c.baselined,
+            risk_score: c.risk_score, severity: c.severity.clone(),
+            layers: LayerScores { trigger: layers.trigger, embedding: emb, keyword: layers.keyword },
+        }, c.tags.clone())
+    }).collect();
+    // Tie-breaking deterministik: skor -> trigger -> token kecil -> id.
+    scored.sort_by(|a, b| {
+        b.0.score.partial_cmp(&a.0.score).unwrap_or(std::cmp::Ordering::Equal)
+            .then(b.0.layers.trigger.partial_cmp(&a.0.layers.trigger).unwrap_or(std::cmp::Ordering::Equal))
+            .then(a.0.est_tokens.cmp(&b.0.est_tokens))
+            .then(a.0.id.cmp(&b.0.id))
+    });
+
+    let max_skills = req.max_skills.clamp(1, 3).min(cfg.max_skills.max(1));
+    let top = scored.first().map(|s| s.0.score).unwrap_or(0.0);
+    let second = scored.get(1).map(|s| s.0.score).unwrap_or(0.0);
+    let confident = top >= 0.75
+        || (top >= cfg.confidence_threshold && top - second >= 0.08);
+    let mut withheld: Vec<serde_json::Value> = Vec::new();
+
+    if candidates.is_empty() || top < cfg.suggestion_threshold {
+        return RouteOutcome {
+            status: "no_match".into(), skills: Vec::new(), withheld,
+            total_est_tokens: 0, token_budget: budget,
+            embedding: if embedding_available { "available" } else { "unavailable" }.into(),
+            reason: if candidates.is_empty() {
+                "belum ada skill lolos pindai; jalankan phantomskill sync".into()
+            } else {
+                "tidak ada skill lolos pindai yang cukup relevan; kerjakan tanpa skill atau cari dengan phantom_search".into()
+            },
+        };
+    }
+
+    if !confident {
+        let mut skills: Vec<ScoredSkill> = scored.into_iter()
+            .filter(|s| s.0.score >= cfg.suggestion_threshold)
+            .take(3).map(|s| s.0).collect();
+        for s in &mut skills { s.confidence = "medium".into(); }
+        let total: usize = skills.iter().map(|s| s.est_tokens).sum();
+        return RouteOutcome {
+            status: "suggestions".into(), skills, withheld,
+            total_est_tokens: total, token_budget: budget,
+            embedding: if embedding_available { "available" } else { "unavailable" }.into(),
+            reason: "beberapa kandidat berdekatan; pilih yang paling cocok, jangan muat semuanya".into(),
+        };
+    }
+
+    // selected: teratas + pendamping >=0,60, tanpa konflik tag sama, muat budget.
+    // Ambang pendamping dikalibrasi Fase 3 (korpus 239 skill): 8 pendamping
+    // skor 0,50–0,60 semuanya bukan skill benar (10.824 token terbuang),
+    // pendamping benar terendah 0,751.
+    let mut chosen: Vec<ScoredSkill> = Vec::new();
+    let mut chosen_tags: Vec<Vec<String>> = Vec::new();
+    let mut total = 0usize;
+    for (s, tags) in scored {
+        if chosen.len() >= max_skills { break; }
+        if !chosen.is_empty() && s.score < 0.60 { continue; }
+        let conflict = chosen_tags.iter().any(|ct| {
+            ct.iter().any(|t| tags.contains(t)) && !tags.is_empty()
+        });
+        if conflict && !chosen.is_empty() {
+            withheld.push(serde_json::json!({"id": s.id, "withheld": "conflict",
+                "reason": "kategori/tag sama dengan skill terpilih"}));
+            continue;
+        }
+        if total + s.est_tokens > effective && !chosen.is_empty() {
+            withheld.push(serde_json::json!({"id": s.id, "withheld": "token_budget",
+                "est_tokens": s.est_tokens}));
+            continue;
+        }
+        total += s.est_tokens;
+        chosen_tags.push(tags);
+        chosen.push(s);
+    }
+    for s in &mut chosen {
+        s.confidence = if s.score >= cfg.confidence_threshold { "high" } else { "medium" }.into();
+    }
+    RouteOutcome {
+        status: "selected".into(), skills: chosen, withheld,
+        total_est_tokens: total, token_budget: budget,
+        embedding: if embedding_available { "available" } else { "unavailable" }.into(),
+        reason: "skill terpilih di atas ambang keyakinan".into(),
+    }
+}
+
+/// Pencarian kata kunci (phantom_search): hanya metadata, skor keyword+trigger.
+pub fn search(candidates: &[Candidate], query: &str, limit: usize) -> Vec<ScoredSkill> {
+    let tokens = expand_task_tokens(query);
+    let mut scored: Vec<ScoredSkill> = candidates.iter().map(|c| {
+        let layers = layer_scores(query, &tokens, c);
+        let score = (0.65 * layers.trigger + 0.35 * layers.keyword).clamp(0.0, 1.0);
+        ScoredSkill {
+            id: c.id.clone(), name: c.name.clone(), description: c.description.clone(),
+            score, confidence: "medium".into(),
+            reason: if layers.matched.is_empty() { "kata kunci cocok".into() }
+                    else { layers.matched.join("; ") },
+            est_tokens: c.est_tokens, source_repo: c.source_repo.clone(),
+            overridden: c.overridden, baselined: c.baselined,
+            risk_score: c.risk_score, severity: c.severity.clone(),
+            layers: LayerScores { trigger: layers.trigger, embedding: None, keyword: layers.keyword },
+        }
+    }).filter(|s| s.score > 0.05).collect();
+    scored.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal)
+        .then(a.id.cmp(&b.id)));
+    scored.truncate(limit.clamp(1, 20));
+    scored
+}
+
+/// Deteksi profil proyek dari file penanda (blueprint §5.3).
+pub fn detect_profile(project_path: &Path) -> ProjectProfile {
+    let mut p = ProjectProfile { kind: "campuran".into(), ..Default::default() };
+    let has = |name: &str| project_path.join(name).exists();
+    let mut kinds: Vec<&str> = Vec::new();
+    if has("package.json") {
+        p.markers.push("package.json".into());
+        p.languages.push("javascript".into());
+        kinds.push("web");
+        if let Ok(text) = std::fs::read_to_string(project_path.join("package.json")) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                for section in ["dependencies", "devDependencies"] {
+                    if let Some(deps) = v.get(section).and_then(|d| d.as_object()) {
+                        for name in deps.keys() {
+                            let n = name.to_lowercase();
+                            for fw in ["react", "vue", "angular", "next", "svelte", "express",
+                                       "tailwindcss", "typescript", "vite"] {
+                                if n.contains(fw) && !p.frameworks.contains(&fw.to_string()) {
+                                    p.frameworks.push(fw.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if p.frameworks.iter().any(|f| f == "typescript") { p.languages.push("typescript".into()); }
+    }
+    if has("Cargo.toml") {
+        p.markers.push("Cargo.toml".into()); p.languages.push("rust".into()); kinds.push("backend");
+    }
+    if has("pyproject.toml") || has("requirements.txt") {
+        p.markers.push("pyproject.toml/requirements.txt".into());
+        p.languages.push("python".into()); kinds.push("backend");
+    }
+    if has("go.mod") {
+        p.markers.push("go.mod".into()); p.languages.push("go".into()); kinds.push("backend");
+    }
+    if has("pubspec.yaml") {
+        p.markers.push("pubspec.yaml".into()); p.languages.push("dart".into());
+        p.frameworks.push("flutter".into()); kinds.push("mobile");
+    }
+    if has("composer.json") {
+        p.markers.push("composer.json".into()); p.languages.push("php".into()); kinds.push("web");
+    }
+    if has("Gemfile") {
+        p.markers.push("Gemfile".into()); p.languages.push("ruby".into()); kinds.push("backend");
+    }
+    if has("Dockerfile") { p.markers.push("Dockerfile".into()); }
+    if has("index.html") { p.markers.push("index.html".into()); kinds.push("web"); }
+    // Override manual .phantomskill.toml menang atas deteksi.
+    if let Ok(text) = std::fs::read_to_string(project_path.join(".phantomskill.toml")) {
+        p.markers.push(".phantomskill.toml".into());
+        for line in text.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                let val = v.trim().trim_matches('"').to_string();
+                match k.trim() {
+                    "kind" => p.kind = val,
+                    "languages" => p.languages = val.split(',').map(|s| s.trim().to_string()).collect(),
+                    "frameworks" => p.frameworks = val.split(',').map(|s| s.trim().to_string()).collect(),
+                    _ => {}
+                }
+            }
+        }
+        return p;
+    }
+    kinds.sort(); kinds.dedup();
+    p.kind = match kinds.len() {
+        0 => "campuran".into(),
+        1 => kinds[0].to_string(),
+        _ => "campuran".into(),
+    };
+    p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn cand(id: &str, name: &str, desc: &str, tokens: usize) -> Candidate {
+        Candidate {
+            id: id.into(), name: name.into(), description: desc.into(),
+            tags: derive_tags(name, desc, &[]),
+            triggers: derive_triggers(name, desc, &[]),
+            est_tokens: tokens, metadata_incomplete: false,
+            source_repo: "test/repo".into(), overridden: false, baselined: false,
+            risk_score: Some(0), severity: Some("LOW".into()), embedding: None,
+        }
+    }
+    fn req<'a>(task: &'a str) -> RouteRequest<'a> {
+        RouteRequest { task, context_hint: None, profile: None, max_skills: 3,
+            token_budget: 6000, task_embedding: None, learning: &[],
+            now_epoch: 0, half_life_days: 90 }
+    }
+    #[test]
+    fn indonesia_task_matches_english_skill() {
+        let cands = vec![
+            cand("r/frontend-design", "frontend-design",
+                 "Guidance for distinctive frontend visual design, typography and landing page UI", 2000),
+            cand("r/pdf", "pdf", "Create and edit PDF documents, merge and split files", 1500),
+        ];
+        let out = route(&cands, &RoutingConfig::default(),
+            &req("Bikin tampilan halaman utama aplikasi kasir yang khas, tipografinya kuat, jangan generik"));
+        assert_eq!(out.skills.first().map(|s| s.id.as_str()), Some("r/frontend-design"));
+        assert_eq!(out.embedding, "unavailable");
+    }
+    #[test]
+    fn no_match_not_forced() {
+        let cands = vec![cand("r/pdf", "pdf", "PDF documents", 1000)];
+        let out = route(&cands, &RoutingConfig::default(),
+            &req("resep rendang sapi yang empuk"));
+        assert_eq!(out.status, "no_match");
+        assert!(out.skills.is_empty());
+    }
+    #[test]
+    fn budget_withholds_companion() {
+        let cands = vec![
+            cand("r/frontend-design", "frontend-design",
+                 "frontend design landing page ui typography", 5000),
+            cand("r/theme-factory", "theme-factory",
+                 "theme factory frontend design color palette landing", 5000),
+        ];
+        let out = route(&cands, &RoutingConfig::default(),
+            &req("frontend design landing page theme"));
+        assert!(out.total_est_tokens <= 6000);
+    }
+    #[test]
+    fn learning_bounded() {
+        let events: Vec<(String, String, i64)> = (0..50)
+            .map(|_| ("manual_load".into(), "r/pdf".into(), 0)).collect();
+        assert!(learning_adjustment(&events, "r/pdf", 0, 90) <= 0.05);
+    }
+    #[test]
+    fn profile_detects_react() {
+        let dir = std::env::temp_dir().join(format!("phantom-profile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("package.json"),
+            r#"{"dependencies":{"react":"1","typescript":"1"}}"#).unwrap();
+        let p = detect_profile(&dir);
+        assert_eq!(p.kind, "web");
+        assert!(p.frameworks.contains(&"react".to_string()));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

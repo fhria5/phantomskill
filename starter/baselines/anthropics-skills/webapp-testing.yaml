@@ -1,0 +1,19 @@
+# Baseline kurasi PhantomSkill untuk anthropics-skills/webapp-testing
+# Repo: https://github.com/anthropics/skills @ c82f95bc9d46711013adb11f692bcd915f559ce0
+# content_hash: abfaf4cc6cf572346e22fed42dc0cfaacd2f64c5d9667f44a94b02ea0d3b1342
+# Ditinjau: 2026-12-12. Kedaluwarsa bila commit/content_hash berubah.
+version: 2
+scanner_version: "2.13.9"
+rules:
+  - id: "TM1"
+    path: "scripts/with_server.py"
+    message: "*shell=True*"
+    reason: "Ditinjau 2026-12-12: shell=True dipakai menjalankan perintah dev-server yang diberikan pengguna sendiri untuk pengujian lokal, dengan komentar eksplisit di scripts/with_server.py:68-71. Perilaku terdokumentasi skill pengujian, diterima untuk commit terpin."
+  - id: "AST4"
+    path: "scripts/with_server.py"
+    message: "*subprocess*"
+    reason: "Ditinjau 2026-12-12: dua panggilan subprocess adalah inti skill: menjalankan dev-server pengguna (baris 69) dan perintah uji pengguna (baris 88). Tidak ada transmisi keluar."
+  - id: "LP3"
+    path: "SKILL.md"
+    message: "*no tool scope*"
+    reason: "Ditinjau 2026-12-12: deklarasi allowed-tools memang tidak ada; kemampuan shell/tulis adalah fungsi inti skill pengujian webapp. Temuan diterima dan dicatat."

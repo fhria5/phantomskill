@@ -1,0 +1,11 @@
+# Baseline kurasi PhantomSkill untuk anthropics-skills/slack-gif-creator
+# Repo: https://github.com/anthropics/skills @ c82f95bc9d46711013adb11f692bcd915f559ce0
+# content_hash: 4d8f2d75bc0f0ff84efe56ee3abf91ac9ae14a892b48c32f0222df14c6eb96fb
+# Ditinjau: 2026-12-12. Kedaluwarsa bila commit/content_hash berubah.
+version: 2
+scanner_version: "2.13.9"
+rules:
+  - id: "SC1"
+    path: "requirements.txt"
+    message: "*"
+    reason: "Ditinjau 2026-12-12: empat dependensi gambar umum (pillow, imageio, imageio-ffmpeg, numpy) memakai batas bawah versi, bukan pin persis (requirements.txt:1-4). Risiko supply-chain diterima untuk commit terpin; pin persis adalah perbaikan upstream."

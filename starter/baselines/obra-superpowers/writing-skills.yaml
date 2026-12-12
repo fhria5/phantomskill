@@ -1,0 +1,35 @@
+# Baseline kurasi PhantomSkill untuk obra-superpowers/writing-skills
+# Repo: https://github.com/obra/superpowers @ 22f0b463e7a5e579904dd6211a520321035526f7
+# content_hash: 9ca4cdbef07abe834a36aeed5434f0afed6d3679dab61041e0ba9cf9a99ea425
+# Ditinjau: 2026-12-12. Kedaluwarsa bila commit/content_hash berubah.
+version: 2
+scanner_version: "2.13.9"
+rules:
+  - id: "RA1"
+    path: "SKILL.md"
+    message: "*skill*"
+    reason: "Ditinjau 2026-12-12: skill meta yang memang mengajarkan menulis/mengedit skill (SKILL.md:41,171-172,287); temuan menggambarkan subjek skill, bukan modifikasi diri diam-diam. Diterima untuk commit terpin."
+  - id: "RA1"
+    path: "references/testing-skills-with-subagents.md"
+    message: "*skill*"
+    reason: "Ditinjau 2026-12-12: referensi pengujian skill membahas penulisan skill sebagai subjek uji (baris 9,36,84,364)."
+  - id: "RA1"
+    path: "references/anthropic-best-practices.md"
+    message: "*Skill*"
+    reason: "Ditinjau 2026-12-12: dokumen praktik terbaik penulisan skill (baris 5); subjek, bukan aksi tersembunyi."
+  - id: "AE1"
+    path: "SKILL.md"
+    message: "*testing-skills-with-subagents.md*"
+    reason: "Ditinjau 2026-12-12: referensi yang tidak tuntas dianalisis adalah dokumen pengujian skill yang sama dan sudah ditinjau manual."
+  - id: "AS1"
+    path: "references/CLAUDE_MD_TESTING.md"
+    message: "*.claude*"
+    reason: "Ditinjau 2026-12-12: contoh grep/ls direktori config agen dalam dokumen pengujian CLAUDE.md (baris 85,95,123), ditampilkan terbuka sebagai contoh perintah uji."
+  - id: "AS3"
+    path: "references/CLAUDE_MD_TESTING.md"
+    message: "*.claude/skills*"
+    reason: "Ditinjau 2026-12-12: enumerasi folder skill adalah contoh perintah dalam dokumen pengujian (baris 84,94,107,122)."
+  - id: "AS3"
+    path: "references/discovery.md"
+    message: "*SKILL.md*"
+    reason: "Ditinjau 2026-12-12: path contoh dalam dokumen discovery skill (baris 176), bukan pemindaian diam-diam."

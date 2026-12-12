@@ -1,0 +1,353 @@
+//! Tipe domain, konfigurasi, path data, dan utilitas hash PhantomSkill.
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub mod dist;
+
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub type Result<T> = std::result::Result<T, BoxError>;
+
+pub const GATE_VERSION: &str = "gate-1.1.1";
+pub const SCHEMA_VERSION: i64 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub routing: RoutingConfig,
+    pub embedding: EmbeddingConfig,
+    pub security: SecurityConfig,
+    pub sync: SyncConfig,
+    pub learning: LearningConfig,
+    pub update: UpdateConfig,
+    pub logging: LoggingConfig,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            routing: RoutingConfig::default(),
+            embedding: EmbeddingConfig::default(),
+            security: SecurityConfig::default(),
+            sync: SyncConfig::default(),
+            learning: LearningConfig::default(),
+            update: UpdateConfig::default(),
+            logging: LoggingConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoutingConfig {
+    pub max_skills: usize,
+    pub token_budget: usize,
+    pub budget_safety_margin: f64,
+    pub confidence_threshold: f64,
+    pub suggestion_threshold: f64,
+    pub allow_truncate: bool,
+}
+impl Default for RoutingConfig {
+    fn default() -> Self {
+        Self { max_skills: 3, token_budget: 6000, budget_safety_margin: 0.10,
+               confidence_threshold: 0.55, suggestion_threshold: 0.35, allow_truncate: false }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EmbeddingConfig { pub enabled: bool, pub model: String }
+impl Default for EmbeddingConfig {
+    fn default() -> Self { Self { enabled: true, model: "all-MiniLM-L6-v2-quantized".into() } }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecurityConfig {
+    pub scanner: String,
+    pub phantom_rules: bool,
+    pub scan_mode: String,
+    pub osv_lookup: bool,
+    pub osv_snapshot_refresh: bool,
+    pub pass_max_risk: i64,
+    pub hard_block_rules: Vec<String>,
+    pub hard_block_categories: Vec<String>,
+    pub scan_workers: usize,
+    pub scan_timeout_secs: u64,
+    pub scan_budget_secs: u64,
+    /// Path executable bundle SkillSpector terdaftar (diisi init --scanner-path).
+    pub scanner_path: Option<String>,
+}
+pub const DEFAULT_HARD_RULES: &[&str] = &["P1", "P2", "P3", "P4", "E2", "E3", "E4", "SC2", "SC6"];
+impl Default for SecurityConfig {
+    fn default() -> Self {
+        Self {
+            scanner: "skillspector".into(), phantom_rules: true, scan_mode: "no-llm".into(),
+            osv_lookup: false, osv_snapshot_refresh: false, pass_max_risk: 20,
+            hard_block_rules: DEFAULT_HARD_RULES.iter().map(|s| s.to_string()).collect(),
+            hard_block_categories: vec!["Prompt Injection".into()],
+            scan_workers: 4, scan_timeout_secs: 300, scan_budget_secs: 0, scanner_path: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncConfig {
+    pub on_startup: bool, pub scheduled: bool, pub strict: bool,
+    pub max_repo_mb: u64, pub max_skill_mb: u64,
+}
+impl Default for SyncConfig {
+    fn default() -> Self { Self { on_startup: false, scheduled: false, strict: false, max_repo_mb: 200, max_skill_mb: 20 } }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LearningConfig { pub enabled: bool, pub half_life_days: u64 }
+impl Default for LearningConfig {
+    fn default() -> Self { Self { enabled: true, half_life_days: 90 } }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateConfig { pub check_on_startup: bool, pub auto_update: bool }
+impl Default for UpdateConfig {
+    fn default() -> Self { Self { check_on_startup: false, auto_update: false } }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoggingConfig { pub level: String, pub local_analytics: bool }
+impl Default for LoggingConfig {
+    fn default() -> Self { Self { level: "info".into(), local_analytics: false } }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Config> {
+        if !path.exists() { return Ok(Config::default()); }
+        let text = fs::read_to_string(path)?;
+        let cfg: Config = toml::from_str(&text)
+            .map_err(|e| format!("config {} tidak valid: {e}", path.display()))?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+    pub fn validate(&self) -> Result<()> {
+        if self.security.scanner != "skillspector" {
+            return Err("security.scanner wajib \"skillspector\"; pemindai tidak bisa dimatikan/diganti di MVP".into());
+        }
+        if !self.security.phantom_rules {
+            return Err("security.phantom_rules tidak bisa dimatikan".into());
+        }
+        if self.security.scan_mode != "no-llm" {
+            return Err("security.scan_mode wajib \"no-llm\" di MVP".into());
+        }
+        if self.routing.max_skills == 0 || self.routing.max_skills > 3 {
+            return Err("routing.max_skills harus 1..=3 di MVP".into());
+        }
+        Ok(())
+    }
+    /// Peringatan config yang melemahkan gerbang (untuk doctor + audit).
+    pub fn security_warnings(&self) -> Vec<String> {
+        let mut w = Vec::new();
+        if self.security.pass_max_risk > 20 {
+            w.push(format!("pass_max_risk={} di atas pita LOW (20)", self.security.pass_max_risk));
+        }
+        for r in DEFAULT_HARD_RULES {
+            if !self.security.hard_block_rules.iter().any(|x| x == r) {
+                w.push(format!("hard_block_rules kehilangan rule keras bawaan {r}"));
+            }
+        }
+        if !self.security.hard_block_categories.iter().any(|x| x == "Prompt Injection") {
+            w.push("hard_block_categories kehilangan \"Prompt Injection\"".into());
+        }
+        if self.security.osv_lookup {
+            w.push("osv_lookup=true: nama dependensi dikirim ke OSV.dev saat pindai".into());
+        }
+        w
+    }
+    pub fn to_toml(&self) -> Result<String> { Ok(toml::to_string_pretty(self)?) }
+}
+
+/// Direktori data: flag > PHANTOMSKILL_HOME > standar OS.
+pub fn resolve_data_dir(flag: Option<&Path>) -> PathBuf {
+    if let Some(p) = flag { return p.to_path_buf(); }
+    if let Ok(v) = std::env::var("PHANTOMSKILL_HOME") {
+        if !v.is_empty() { return PathBuf::from(v); }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join("Library/Application Support/PhantomSkill");
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            return PathBuf::from(appdata).join("PhantomSkill");
+        }
+    }
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+        if !xdg.is_empty() { return PathBuf::from(xdg).join("phantomskill"); }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join(".local/share/phantomskill")
+}
+
+#[derive(Debug, Clone)]
+pub struct Layout { pub root: PathBuf }
+impl Layout {
+    pub fn new(root: PathBuf) -> Self { Self { root } }
+    pub fn db(&self) -> PathBuf { self.root.join("phantomskill.db") }
+    pub fn config(&self) -> PathBuf { self.root.join("config.toml") }
+    pub fn repos(&self) -> PathBuf { self.root.join("repos") }
+    pub fn staging(&self) -> PathBuf { self.root.join("staging") }
+    pub fn reports(&self) -> PathBuf { self.root.join("reports") }
+    pub fn scanner(&self) -> PathBuf { self.root.join("scanner") }
+    pub fn models(&self) -> PathBuf { self.root.join("models") }
+    pub fn osv(&self) -> PathBuf { self.root.join("osv") }
+    pub fn baselines(&self) -> PathBuf { self.root.join("baselines") }
+    pub fn logs(&self) -> PathBuf { self.root.join("logs") }
+    pub fn ensure(&self) -> Result<()> {
+        for d in [self.root.clone(), self.repos(), self.staging(), self.reports(),
+                  self.scanner(), self.models(), self.osv(), self.baselines(), self.logs()] {
+            fs::create_dir_all(&d)?;
+        }
+        Ok(())
+    }
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut h = Sha256::new(); h.update(bytes);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+pub fn sha256_file(path: &Path) -> Result<String> { Ok(sha256_hex(&fs::read(path)?)) }
+
+/// Daftar file rekursif terurut (relatif, path absolut). Symlink tidak diikuti.
+pub fn walk_files(root: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let mut out = Vec::new();
+    fn rec(root: &Path, dir: &Path, out: &mut Vec<(PathBuf, PathBuf)>) {
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        let mut items: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        items.sort();
+        for p in items {
+            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            if name == ".git" || name == "node_modules" { continue; }
+            let md = match fs::symlink_metadata(&p) { Ok(m) => m, Err(_) => continue };
+            if md.file_type().is_symlink() {
+                if let Ok(rel) = p.strip_prefix(root) { out.push((rel.to_path_buf(), p.clone())); }
+            } else if md.is_dir() {
+                rec(root, &p, out);
+            } else if md.is_file() {
+                if let Ok(rel) = p.strip_prefix(root) { out.push((rel.to_path_buf(), p.clone())); }
+            }
+        }
+    }
+    rec(root, root, &mut out);
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// Hash isi folder skill: path relatif + isi file (symlink: targetnya).
+pub fn hash_dir(root: &Path) -> Result<String> {
+    let mut h = Sha256::new();
+    for (rel, abs) in walk_files(root) {
+        h.update(rel.to_string_lossy().as_bytes());
+        h.update([0u8]);
+        let md = fs::symlink_metadata(&abs)?;
+        if md.file_type().is_symlink() {
+            let target = fs::read_link(&abs).map(|t| t.to_string_lossy().to_string()).unwrap_or_default();
+            h.update(b"symlink:"); h.update(target.as_bytes());
+        } else {
+            h.update(fs::read(&abs)?);
+        }
+        h.update([0u8]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn dir_size(root: &Path) -> u64 {
+    walk_files(root).iter()
+        .filter_map(|(_, p)| fs::symlink_metadata(p).ok())
+        .filter(|m| m.is_file()).map(|m| m.len()).sum()
+}
+
+/// Estimasi token terkalibrasi kasar (karakter/4); selalu dilabeli est_tokens.
+pub fn estimate_tokens(text: &str) -> usize {
+    let chars = text.chars().count();
+    (chars + 3) / 4
+}
+
+pub fn slugify(s: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for c in s.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase()); last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-'); last_dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// Slug repo dari URL GitHub / path lokal: owner-repo.
+pub fn repo_slug(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches('/').trim_end_matches(".git");
+    let parts: Vec<&str> = trimmed.rsplit(['/', ':']).filter(|p| !p.is_empty()).collect();
+    if parts.len() >= 2 && trimmed.contains("github.com") {
+        slugify(&format!("{}-{}", parts[1], parts[0]))
+    } else if let Some(last) = parts.first() {
+        slugify(last)
+    } else { "repo".into() }
+}
+
+pub fn now_rfc3339() -> String {
+    // Tanpa dependensi chrono: detik epoch + format kasar UTC dari SystemTime.
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let (y, mo, d, h, mi, s) = epoch_to_utc(secs);
+    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
+}
+fn epoch_to_utc(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    let (h, mi, s) = ((rem / 3600) as u32, ((rem % 3600) / 60) as u32, (rem % 60) as u32);
+    // Algoritma civil-from-days (Howard Hinnant).
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d, h, mi, s)
+}
+
+pub type JsonMap = BTreeMap<String, serde_json::Value>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn config_default_valid_and_no_disable() {
+        assert!(Config::default().validate().is_ok());
+        let mut c = Config::default(); c.security.phantom_rules = false;
+        assert!(c.validate().is_err());
+        let mut c = Config::default(); c.security.scanner = "none".into();
+        assert!(c.validate().is_err());
+    }
+    #[test]
+    fn slug_and_repo_slug() {
+        assert_eq!(repo_slug("https://github.com/anthropics/skills"), "anthropics-skills");
+        assert_eq!(repo_slug("https://github.com/obra/superpowers.git"), "obra-superpowers");
+        assert_eq!(slugify("Frontend Design!"), "frontend-design");
+    }
+    #[test]
+    fn epoch_known() {
+        assert_eq!(epoch_to_utc(0), (1970, 1, 1, 0, 0, 0));
+        assert_eq!(epoch_to_utc(1797018628).0, 2026);
+    }
+}

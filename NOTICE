@@ -1,0 +1,8 @@
+PhantomSkill
+Copyright 2026 PhantomSkill contributors
+
+This product includes a scanner component based on NVIDIA SkillSpector
+(Apache License 2.0), downloaded separately at setup time. SkillSpector's
+license and third-party notices ship inside the scanner bundle.
+PhantomSkill does not bundle any third-party skills; skills are fetched
+from their GitHub repositories at sync time.

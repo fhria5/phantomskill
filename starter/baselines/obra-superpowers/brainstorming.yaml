@@ -1,0 +1,23 @@
+# Baseline kurasi PhantomSkill untuk obra-superpowers/brainstorming
+# Repo: https://github.com/obra/superpowers @ 22f0b463e7a5e579904dd6211a520321035526f7
+# content_hash: e4bb93254e14486d0a543ff86ca65b4531a7f7cb406fd60fc96dc481952ec6a2
+# Ditinjau: 2026-12-12. Kedaluwarsa bila commit/content_hash berubah.
+version: 2
+scanner_version: "2.13.9"
+rules:
+  - id: "TM1"
+    path: "scripts/stop-server.sh"
+    message: "*server-info*"
+    reason: "Ditinjau 2026-12-12: rm -f hanya menghapus file state milik skill sendiri di STATE_DIR (scripts/stop-server.sh:22), bukan file pengguna."
+  - id: "RA2"
+    path: "scripts/start-server.sh"
+    message: "*nohup*"
+    reason: "Ditinjau 2026-12-12: nohup/disown menjalankan server brainstorming lokal yang memang harus hidup melewati shell; bind default 127.0.0.1 (scripts/start-server.sh:11,26,186-189) dan ada stop-server.sh. Perilaku terdokumentasi diterima."
+  - id: "RA2"
+    path: "scripts/start-server.sh"
+    message: "*disown*"
+    reason: "Ditinjau 2026-12-12: disown pasangan nohup server lokal di atas (scripts/start-server.sh:189), bind default loopback."
+  - id: "LP3"
+    path: "SKILL.md"
+    message: "*no tool scope*"
+    reason: "Ditinjau 2026-12-12: deklarasi allowed-tools memang tidak ada; env/network/shell berasal dari server brainstorming lokal terdokumentasi. Temuan diterima dan dicatat."

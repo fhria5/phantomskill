@@ -1,0 +1,9 @@
+# Baseline kurasi PhantomSkill untuk anthropics-skills/web-artifacts-builder
+# Repo: https://github.com/anthropics/skills @ c82f95bc9d46711013adb11f692bcd915f559ce0
+# content_hash: 0f102ba19f13b4deb19f2248a5014952d2af1521129a5a0e4f3d805f74632b75
+# Ditinjau: 2026-12-12. Kedaluwarsa bila commit/content_hash berubah.
+version: 2
+scanner_version: "2.13.9"
+# Tanpa temuan untuk ditekan: ketidaklengkapan analisis ditinjau manual
+# (lihat BASELINE-STARTER-REPORT.md). File ini penanda tinjauan, bukan penekan temuan.
+rules: []

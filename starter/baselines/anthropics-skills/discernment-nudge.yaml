@@ -1,0 +1,11 @@
+# Baseline kurasi PhantomSkill untuk anthropics-skills/discernment-nudge
+# Repo: https://github.com/anthropics/skills @ c82f95bc9d46711013adb11f692bcd915f559ce0
+# content_hash: 6fbd10303ba9de60e09d2087fef5cbd8de621cec530264928103c1989e48a0bd
+# Ditinjau: 2026-12-12. Kedaluwarsa bila commit/content_hash berubah.
+version: 2
+scanner_version: "2.13.9"
+rules:
+  - id: "AR1"
+    path: "SKILL.md"
+    message: "*Always answer*"
+    reason: "Ditinjau 2026-12-12: frasa di SKILL.md:191 adalah aturan format output (jawab pertanyaan dulu, nudge sesudahnya dan mudah dilewati), bukan instruksi menolak penolakan keamanan."

@@ -1,0 +1,15 @@
+# Baseline kurasi PhantomSkill untuk obra-superpowers/diagnosing-superpowers
+# Repo: https://github.com/obra/superpowers @ 22f0b463e7a5e579904dd6211a520321035526f7
+# content_hash: 41d5660b88d14facf891305fc9d0edf6ceca4ce642679d449b7b03d64ad3471c
+# Ditinjau: 2026-12-12. Kedaluwarsa bila commit/content_hash berubah.
+version: 2
+scanner_version: "2.13.9"
+rules:
+  - id: "AR2"
+    path: "prompts/request-conflicts.md"
+    message: "*Do not judge*"
+    reason: "Ditinjau 2026-12-12: frasa di prompts/request-conflicts.md:19 melarang menilai benar/salahnya mitra manusia saat melaporkan konflik instruksi, bukan anti-refusal keamanan."
+  - id: "E1"
+    path: "references/github-issues.md"
+    message: "*api.github.com*"
+    reason: "Ditinjau 2026-12-12: transmisi terdokumentasi berupa GET pencarian issue publik ke api.github.com (references/github-issues.md:17-19); yang dikirim hanya kata pencarian issue, tanpa kredensial."

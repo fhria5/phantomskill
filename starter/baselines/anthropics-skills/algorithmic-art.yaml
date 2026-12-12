@@ -1,0 +1,11 @@
+# Baseline kurasi PhantomSkill untuk anthropics-skills/algorithmic-art
+# Repo: https://github.com/anthropics/skills @ c82f95bc9d46711013adb11f692bcd915f559ce0
+# content_hash: 8c15717769d76330df4387b85402a3754d858b97749ae259d3365ea9ea394f89
+# Ditinjau: 2026-12-12. Kedaluwarsa bila commit/content_hash berubah.
+version: 2
+scanner_version: "2.13.9"
+rules:
+  - id: "AE1"
+    path: "SKILL.md"
+    message: "*generator_template.js*"
+    reason: "Ditinjau 2026-12-12: artefak yang dirujuk adalah template p5.js 222 baris yang sudah dibaca manual; tidak ada fetch/eval/cookie/storage/jaringan, hanya struktur parameter dan seeded randomness (SKILL.md:396). Ketidaklengkapan parser statis diterima untuk commit terpin ini."

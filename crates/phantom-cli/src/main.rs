@@ -1,0 +1,1035 @@
+//! PhantomSkill CLI (Fase 2: fondasi + routing 3 lapis + MCP STDIO).
+use clap::{Parser, Subcommand};
+use phantom_core::{hash_dir, now_rfc3339, repo_slug, resolve_data_dir, sha256_file,
+                   Config, Layout, Result, GATE_VERSION};
+use phantom_index::{discover_skills, parse_skill};
+use phantom_security::{baseline_hash, completion_inspection, evaluate_gate, evaluate_gate_with_completion, phantom_rules_scan, validate_baseline,
+                       GateVerdict, SkillSpectorScanner, VerdictKind};
+use phantom_mcp::service::{route_json, skill_json, PhantomService};
+use phantom_store::{ScanRecord, Store};
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Parser)]
+#[command(name = "phantomskill", version, about = "Universal AI Skill Router — hemat token, aman secara default")]
+struct Cli {
+    /// Direktori data (default: standar OS; env PHANTOMSKILL_HOME)
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
+    /// Keluaran JSON untuk agen/skrip
+    #[arg(long, global = true)]
+    #[allow(dead_code)]
+    json: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Siapkan direktori data, DB, config; daftarkan bundle pemindai bila diberikan
+    Init {
+        /// Paket profesi starter (daftar repo kurasi, bukan bundel skill)
+        #[arg(long)]
+        profile: Option<String>,
+        /// Path executable bundle SkillSpector yang sudah diunduh
+        #[arg(long)]
+        scanner_path: Option<PathBuf>,
+        /// Folder model embedding lokal (AllMiniLML6V2Q) yang sudah diunduh
+        #[arg(long)]
+        model_path: Option<PathBuf>,
+        /// Paket bundle pemindai terkompresi (.tar.xz/.tar.gz) dari rilis terpin
+        #[arg(long)]
+        scanner_archive: Option<PathBuf>,
+        /// SHA-256 terpin paket pemindai (wajib bersama --scanner-archive)
+        #[arg(long)]
+        scanner_sha256: Option<String>,
+        /// Paket model+ONNX Runtime terkompresi (.tar.xz/.tar.gz) dari rilis terpin
+        #[arg(long)]
+        model_archive: Option<PathBuf>,
+        /// SHA-256 terpin paket model (wajib bersama --model-archive)
+        #[arg(long)]
+        model_sha256: Option<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Kelola repo sumber skill (GitHub atau folder lokal)
+    Repo {
+        #[command(subcommand)]
+        action: RepoAction,
+    },
+    /// Sinkronkan repo: ambil, temukan skill, pindai, karantina/lolos
+    Sync {
+        repo_slug: Option<String>,
+        #[arg(long)]
+        strict: bool,
+    },
+    /// Daftar skill terindeks
+    List {
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        repo: Option<String>,
+    },
+    /// Detail satu skill
+    Show { skill_id: String },
+    /// Pindai satu folder skill (atau pindai ulang skill terindeks)
+    Scan { target: String },
+    /// Evaluasi laporan SkillSpector JSON terhadap kebijakan gerbang (tanpa memindai)
+    GateCheckReport { report: PathBuf },
+    /// Skill karantina
+    Quarantine {
+        #[command(subcommand)]
+        action: QuarantineAction,
+    },
+    /// Override karantina (manusia saja, alasan wajib, tercatat audit)
+    Override {
+        skill_id: Option<String>,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long)]
+        yes: bool,
+        #[command(subcommand)]
+        action: Option<OverrideAction>,
+    },
+    /// Baseline kurasi terpin untuk temuan non-keras
+    Baseline {
+        #[command(subcommand)]
+        action: BaselineAction,
+    },
+    /// Konfigurasi efektif
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+    /// Daftar starter per profesi (alamat repo saja)
+    Starter {
+        #[arg(long, default_value = "developer")]
+        profile: String,
+    },
+    /// Kesehatan: pemindai, DB, config berisiko, hitungan skill
+    Doctor,
+    /// Route tugas ke skill lolos gerbang (uji routing dari terminal)
+    Route {
+        task: String,
+        #[arg(long)]
+        project: Option<PathBuf>,
+        #[arg(long)]
+        hint: Option<String>,
+        #[arg(long)]
+        max_skills: Option<usize>,
+        #[arg(long)]
+        token_budget: Option<usize>,
+    },
+    /// Cari skill lolos gerbang berdasarkan kata kunci/nama
+    Search {
+        query: String,
+        #[arg(long, default_value_t = 5)]
+        limit: usize,
+    },
+    /// Bangun indeks routing (trigger/tag + embedding skill lolos)
+    Index {
+        /// Paksa embed ulang semua skill lolos
+        #[arg(long)]
+        embed: bool,
+    },
+    /// Profil proyek terdeteksi
+    Profile {
+        #[command(subcommand)]
+        action: ProfileAction,
+    },
+    /// Riwayat belajar lokal
+    Learning {
+        #[command(subcommand)]
+        action: LearningAction,
+    },
+    /// Server MCP (STDIO; dipanggil klien MCP, bukan manusia)
+    Mcp {
+        #[command(subcommand)]
+        action: McpAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ProfileAction {
+    Show {
+        #[arg(long)]
+        project: Option<PathBuf>,
+    },
+    Clear {
+        #[arg(long)]
+        project: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum LearningAction {
+    Show,
+    Clear,
+    Off,
+    On,
+}
+
+#[derive(Subcommand)]
+enum McpAction {
+    Serve,
+}
+
+#[derive(Subcommand)]
+enum RepoAction {
+    Add {
+        url: String,
+        #[arg(long, default_value = "main")]
+        r#ref: String,
+        #[arg(long)]
+        pin: Option<String>,
+    },
+    List,
+    Remove { slug: String },
+}
+
+#[derive(Subcommand)]
+enum QuarantineAction {
+    List,
+    Show { skill_id: String },
+}
+
+#[derive(Subcommand)]
+enum OverrideAction {
+    Revoke { skill_id: String },
+}
+
+#[derive(Subcommand)]
+enum BaselineAction {
+    /// Pasang baseline kurasi untuk skill pada content_hash saat ini
+    Add {
+        skill_id: String,
+        file: PathBuf,
+        #[arg(long)]
+        reason: String,
+    },
+    List,
+}
+
+#[derive(Subcommand)]
+enum ConfigAction {
+    Show,
+    Path,
+}
+
+struct Ctx {
+    layout: Layout,
+    config: Config,
+    store: Store,
+    #[allow(dead_code)]
+    json: bool,
+}
+
+impl Ctx {
+    fn open(data_dir: Option<&Path>, json: bool) -> Result<Ctx> {
+        let layout = Layout::new(resolve_data_dir(data_dir));
+        layout.ensure()?;
+        let config = Config::load(&layout.config())?;
+        let store = Store::open(&layout.db())?;
+        Ok(Ctx { layout, config, store, json })
+    }
+    fn scanner_executable(&self) -> Option<PathBuf> {
+        if let Ok(v) = std::env::var("PHANTOMSKILL_SCANNER") {
+            if !v.is_empty() { return Some(PathBuf::from(v)); }
+        }
+        if let Some(p) = &self.config.security.scanner_path {
+            return Some(PathBuf::from(p));
+        }
+        if let Ok(Some(p)) = self.store.get_meta("scanner_path") {
+            return Some(PathBuf::from(p));
+        }
+        let candidate = self.layout.scanner().join("skillspector");
+        if candidate.is_file() { return Some(candidate); }
+        None
+    }
+    fn scanner_version(&self) -> String {
+        self.store.get_meta("scanner_version").ok().flatten()
+            .unwrap_or_else(|| "unknown".into())
+    }
+}
+
+fn print_json<T: Serialize>(v: &T) {
+    println!("{}", serde_json::to_string_pretty(v).unwrap_or_else(|_| "{}".into()));
+}
+
+const STARTER_DEVELOPER: &[(&str, &str)] = &[
+    ("anthropics-skills", "https://github.com/anthropics/skills"),
+    ("obra-superpowers", "https://github.com/obra/superpowers"),
+];
+
+struct ScanJob {
+    skill_id: String,
+    skill_dir: PathBuf,
+    content_hash: String,
+    baseline: Option<(String, String, PathBuf)>, // id, hash, path
+}
+
+struct ScanJobResult {
+    job: ScanJob,
+    verdict: GateVerdict,
+    record: ScanRecord,
+}
+
+fn run_scan_job(ctx_cfg: &Config, scanner_exe: Option<PathBuf>, osv_dir: PathBuf,
+                reports_dir: PathBuf, scanner_version: &str, job: ScanJob) -> ScanJobResult {
+    let phantom_findings = phantom_rules_scan(&job.skill_dir);
+    let report_path = reports_dir
+        .join(job.skill_id.replace('/', "__"))
+        .join(format!("{}.json", &job.content_hash[..12.min(job.content_hash.len())]));
+    let (report, osv_mode, duration_ms, scan_error) = match &scanner_exe {
+        Some(exe) => {
+            let scanner = SkillSpectorScanner {
+                executable: exe.clone(), osv_dir,
+                timeout: Duration::from_secs(ctx_cfg.security.scan_timeout_secs),
+                osv_lookup_online: ctx_cfg.security.osv_lookup,
+            };
+            let outcome = scanner.scan(&job.skill_dir, &report_path,
+                job.baseline.as_ref().map(|b| b.2.as_path()));
+            (outcome.report, outcome.osv_mode, outcome.duration_ms, outcome.error)
+        }
+        None => (None, "local-fallback".to_string(), 0,
+                 Some("bundle pemindai belum terdaftar (jalankan init --scanner-path)".into())),
+    };
+    let completion = report.as_ref().map(|r| completion_inspection(&job.skill_dir, r));
+    let mut verdict = evaluate_gate_with_completion(report.as_ref(), &phantom_findings,
+                                    &ctx_cfg.security, job.baseline.is_some(), completion.as_ref());
+    if let Some(err) = &scan_error {
+        if verdict.kind == VerdictKind::Pass { verdict.kind = VerdictKind::Quarantine; }
+        verdict.reasons.push(err.clone());
+    }
+    let ra = report.as_ref().and_then(|r| r.get("risk_assessment"));
+    let get_s = |k: &str| ra.and_then(|r| r.get(k)).and_then(|v| v.as_str()).map(|s| s.to_string());
+    let findings_json = report.as_ref()
+        .and_then(|r| r.get("issues")).map(|i| i.to_string()).unwrap_or_else(|| "[]".into());
+    let record = ScanRecord {
+        skill_id: job.skill_id.clone(),
+        content_hash: job.content_hash.clone(),
+        scanner_version: scanner_version.to_string(),
+        gate_version: GATE_VERSION.into(),
+        risk_score: ra.and_then(|r| r.get("score")).and_then(|v| v.as_i64()),
+        severity: get_s("severity"),
+        recommendation: get_s("recommendation"),
+        max_issue_severity: get_s("max_issue_severity"),
+        analysis_completeness: report.as_ref()
+            .and_then(|r| r.pointer("/analysis_completeness/status"))
+            .and_then(|v| v.as_str()).map(|s| s.to_string()),
+        osv_mode,
+        baseline_id: job.baseline.as_ref().map(|b| b.0.clone()),
+        baseline_hash: job.baseline.as_ref().map(|b| b.1.clone()),
+        phantom_findings_json: serde_json::to_string(&phantom_findings).unwrap_or_else(|_| "[]".into()),
+        findings_json,
+        report_path: if report.is_some() { Some(report_path.to_string_lossy().to_string()) } else { None },
+        duration_ms: Some(duration_ms as i64),
+        verdict: match verdict.kind {
+            VerdictKind::Pass => "pass", VerdictKind::Quarantine => "quarantine",
+            VerdictKind::Error => "error",
+        }.into(),
+        verdict_reasons_json: serde_json::to_string(&verdict.reasons.iter().chain(verdict.notes.iter()).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into()),
+    };
+    ScanJobResult { job, verdict, record }
+}
+
+fn baseline_for(ctx: &Ctx, skill_id: &str, content_hash: &str)
+    -> Option<(String, String, PathBuf)> {
+    let dir = ctx.layout.baselines().join(skill_id.replace('/', "__"));
+    let meta_path = dir.join("meta.json");
+    let meta: serde_json::Value = std::fs::read_to_string(&meta_path).ok()
+        .and_then(|t| serde_json::from_str(&t).ok())?;
+    if meta.get("content_hash").and_then(|v| v.as_str()) != Some(content_hash) {
+        return None; // baseline kedaluwarsa saat isi berubah
+    }
+    let file = dir.join("baseline.yaml");
+    let content = std::fs::read_to_string(&file).ok()?;
+    if validate_baseline(&content, &ctx.config.security).is_err() { return None; }
+    Some((skill_id.to_string(), baseline_hash(&content), file))
+}
+
+fn sync_repo(ctx: &Ctx, repo: &phantom_store::Repo) -> Result<serde_json::Value> {
+    let fetch_dir = ctx.layout.staging().join(format!("fetch-{}", repo.slug));
+    let commit = phantom_sync::fetch_source(&repo.url, &fetch_dir)
+        .map_err(|e| format!("sync {} gagal: {e}", repo.slug))?;
+    let skill_dirs = discover_skills(&fetch_dir);
+    let mut jobs: Vec<ScanJob> = Vec::new();
+    let mut metas: BTreeMap<String, (phantom_index::SkillMeta, PathBuf)> = BTreeMap::new();
+    let mut seen_ids: Vec<String> = Vec::new();
+    let mut cached = 0usize;
+    for dir in &skill_dirs {
+        let meta = parse_skill(&fetch_dir, dir)?;
+        let skill_id = format!("{}/{}", repo.slug, meta.name);
+        seen_ids.push(skill_id.clone());
+        let baseline = baseline_for(ctx, &skill_id, &meta.content_hash);
+        let baseline_hash = baseline.as_ref().map(|b| b.1.as_str());
+        let cache_hit = ctx.store.cached_scan(&skill_id, &meta.content_hash,
+            &ctx.scanner_version(), GATE_VERSION, baseline_hash)?.is_some()
+            && ctx.store.get_skill(&skill_id)?.is_some();
+        if cache_hit {
+            cached += 1;
+        } else {
+            jobs.push(ScanJob {
+                skill_id: skill_id.clone(), skill_dir: dir.clone(),
+                content_hash: meta.content_hash.clone(), baseline,
+            });
+        }
+        metas.insert(skill_id, (meta, dir.clone()));
+    }
+
+    // Pindai paralel terbatas + anggaran waktu total.
+    let workers = ctx.config.security.scan_workers.max(1);
+    let budget = ctx.config.security.scan_budget_secs;
+    let started = Instant::now();
+    let queue = Arc::new(Mutex::new(jobs.into_iter().collect::<Vec<_>>()));
+    let results: Arc<Mutex<Vec<ScanJobResult>>> = Arc::new(Mutex::new(Vec::new()));
+    let total_jobs = queue.lock().unwrap().len();
+    let done = Arc::new(Mutex::new(0usize));
+    let mut handles = Vec::new();
+    for _ in 0..workers.min(total_jobs.max(1)) {
+        let queue = Arc::clone(&queue);
+        let results = Arc::clone(&results);
+        let done = Arc::clone(&done);
+        let cfg = ctx.config.clone();
+        let exe = ctx.scanner_executable();
+        let osv_dir = ctx.layout.osv();
+        let reports_dir = ctx.layout.reports();
+        let version = ctx.scanner_version();
+        handles.push(std::thread::spawn(move || loop {
+            let job = { let mut q = queue.lock().unwrap(); q.pop() };
+            let Some(job) = job else { break };
+            let over_budget = budget > 0 && started.elapsed().as_secs() >= budget;
+            let result = if over_budget {
+                let verdict = GateVerdict {
+                    kind: VerdictKind::Quarantine,
+                    reasons: vec!["anggaran waktu pindai habis; belum terpindai".into()], notes: Vec::new(),
+                    gate_version: GATE_VERSION.into(),
+                };
+                let record = ScanRecord {
+                    skill_id: job.skill_id.clone(), content_hash: job.content_hash.clone(),
+                    scanner_version: version.clone(), gate_version: GATE_VERSION.into(),
+                    risk_score: None, severity: None, recommendation: None,
+                    max_issue_severity: None, analysis_completeness: None,
+                    osv_mode: "local-fallback".into(), baseline_id: None, baseline_hash: None,
+                    phantom_findings_json: "[]".into(), findings_json: "[]".into(),
+                    report_path: None, duration_ms: Some(0), verdict: "error".into(),
+                    verdict_reasons_json: serde_json::to_string(&verdict.reasons).unwrap(),
+                };
+                ScanJobResult { job, verdict, record }
+            } else {
+                run_scan_job(&cfg, exe.clone(), osv_dir.clone(), reports_dir.clone(), &version, job)
+            };
+            let mut d = done.lock().unwrap(); *d += 1;
+            eprint!("\rMemindai {}/{} skill...", *d, total_jobs);
+            let _ = std::io::stderr().flush();
+            results.lock().unwrap().push(result);
+        }));
+    }
+    for h in handles { let _ = h.join(); }
+    if total_jobs > 0 { eprintln!(); }
+    let results = Arc::try_unwrap(results).map(|m| m.into_inner().unwrap()).unwrap_or_default();
+    let mut verdict_by_id: BTreeMap<String, VerdictKind> = BTreeMap::new();
+    for r in &results {
+        ctx.store.insert_scan(&r.record)?;
+        verdict_by_id.insert(r.job.skill_id.clone(), r.verdict.kind.clone());
+    }
+
+    // Pindahkan checkout ke repos/<slug>/<commit> (versi lama tetap ada).
+    let dest = ctx.layout.repos().join(&repo.slug).join(&commit);
+    if !dest.exists() {
+        if let Some(parent) = dest.parent() { std::fs::create_dir_all(parent)?; }
+        std::fs::rename(&fetch_dir, &dest)
+            .or_else(|_| phantom_sync::copy_dir(&fetch_dir, &dest))?;
+    }
+    let _ = std::fs::remove_dir_all(&fetch_dir);
+
+    let (mut approved, mut quarantined) = (0usize, 0usize);
+    for (skill_id, (meta, _dir)) in &metas {
+        let status = if meta.oversized || meta.symlink_escape {
+            quarantined += 1; "quarantined"
+        } else {
+            match verdict_by_id.get(skill_id) {
+                Some(VerdictKind::Pass) => { approved += 1; "approved" }
+                Some(_) => { quarantined += 1; "quarantined" }
+                None => {
+                    // Cache hit: pertahankan status lama.
+                    match ctx.store.get_skill(skill_id)? {
+                        Some(old) if old.status == "approved" => { approved += 1; "approved" }
+                        _ => { quarantined += 1; "quarantined" }
+                    }
+                }
+            }
+        };
+        ctx.store.upsert_skill(skill_id, repo.id, &meta.name, &meta.description,
+            &meta.rel_path, &meta.content_hash, &commit, meta.est_tokens as i64,
+            meta.has_scripts, meta.metadata_incomplete,
+            &serde_json::to_string(&meta.frontmatter).unwrap_or_else(|_| "{}".into()),
+            status, &meta.tags, &meta.triggers)?;
+    }
+    let removed = ctx.store.mark_removed_upstream(repo.id, &seen_ids)?;
+    ctx.store.mark_repo_synced(&repo.slug, &commit, "ok")?;
+    ctx.store.audit("sync", &serde_json::json!({
+        "repo": repo.slug, "commit": commit, "skills": seen_ids.len(),
+        "approved": approved, "quarantined": quarantined, "cached": cached, "removed": removed,
+    }))?;
+    Ok(serde_json::json!({
+        "repo": repo.slug, "commit": commit, "skills": seen_ids.len(),
+        "approved": approved, "quarantined": quarantined,
+        "scanned": results.len(), "cached": cached, "removed_upstream": removed,
+        "duration_secs": started.elapsed().as_secs(),
+    }))
+}
+
+fn main() {
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(code) => std::process::exit(code),
+        Err(e) => {
+            eprintln!("Galat: {e}");
+            eprintln!("Langkah berikutnya: periksa pesan di atas, lalu jalankan `phantomskill doctor`.");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<i32> {
+    let json = cli.json;
+    match cli.command {
+        Command::Init { profile, scanner_path, model_path, scanner_archive, scanner_sha256, model_archive, model_sha256, yes: _ } => {
+            let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
+            if !ctx.layout.config().exists() {
+                std::fs::write(ctx.layout.config(), ctx.config.to_toml()?)?;
+            }
+            let mut scanner_registered = false;
+            if let Some(archive) = &scanner_archive {
+                let expected = scanner_sha256.as_deref()
+                    .ok_or("--scanner-archive wajib disertai --scanner-sha256 terpin")?;
+                let dest = ctx.layout.scanner().join("skillspector");
+                let files = phantom_core::dist::install_package(archive, expected, &dest)?;
+                let exe = dest.join("skillspector");
+                if !exe.is_file() {
+                    return Err(format!("paket pemindai tidak berisi executable skillspector di {}", dest.display()).into());
+                }
+                ctx.store.set_meta("scanner_path", &exe.canonicalize()?.to_string_lossy())?;
+                ctx.store.set_meta("scanner_sha256", &phantom_core::sha256_file(&exe)?)?;
+                ctx.store.set_meta("scanner_version", "skillspector-archive")?;
+                ctx.store.audit("init_scanner_archive", &serde_json::json!({
+                    "archive": archive.to_string_lossy(), "sha256": expected, "files": files }))?;
+                scanner_registered = true;
+            }
+            if let Some(path) = scanner_path {
+                if !path.is_file() {
+                    return Err(format!("bundle pemindai tidak ditemukan: {}", path.display()).into());
+                }
+                let hash = sha256_file(&path)?;
+                ctx.store.set_meta("scanner_path", &path.canonicalize()?.to_string_lossy())?;
+                ctx.store.set_meta("scanner_sha256", &hash)?;
+                // Versi dari nama file/metadata bila ada; jangan karang.
+                ctx.store.set_meta("scanner_version", "skillspector-registered")?;
+                scanner_registered = true;
+                ctx.store.audit("init_scanner", &serde_json::json!({"sha256": hash}))?;
+            }
+            let mut model_registered = false;
+            if let Some(archive) = &model_archive {
+                let expected = model_sha256.as_deref()
+                    .ok_or("--model-archive wajib disertai --model-sha256 terpin")?;
+                let staging = ctx.layout.staging().join("model-archive");
+                let files = phantom_core::dist::install_package(archive, expected, &staging)?;
+                let (bytes, hash) = phantom_embed::register_model(&staging, &ctx.layout.models())?;
+                ctx.store.set_meta("model_sha256", &hash)?;
+                ctx.store.set_meta("model_name", phantom_embed::MODEL_NAME)?;
+                ctx.store.audit("init_model_archive", &serde_json::json!({
+                    "archive": archive.to_string_lossy(), "sha256": expected,
+                    "files": files, "bytes": bytes, "model_sha256": hash }))?;
+                model_registered = true;
+            }
+            if let Some(path) = &model_path {
+                if !path.is_dir() {
+                    return Err(format!("folder model tidak ditemukan: {}", path.display()).into());
+                }
+                let (bytes, hash) = phantom_embed::register_model(path, &ctx.layout.models())?;
+                ctx.store.set_meta("model_sha256", &hash)?;
+                ctx.store.set_meta("model_name", phantom_embed::MODEL_NAME)?;
+                ctx.store.audit("init_model", &serde_json::json!({
+                    "model": phantom_embed::MODEL_NAME, "bytes": bytes, "sha256": hash }))?;
+                model_registered = true;
+            }
+            let mut starter_added = Vec::new();
+            if let Some(profile) = &profile {
+                if profile != "developer" {
+                    return Err(format!("profil starter \"{profile}\" belum ada; tersedia: developer").into());
+                }
+                for (slug, url) in STARTER_DEVELOPER {
+                    ctx.store.upsert_repo(slug, url, "main", None, "starter")?;
+                    starter_added.push(*slug);
+                }
+            }
+            ctx.store.audit("init", &serde_json::json!({"profile": profile}))?;
+            let out = serde_json::json!({
+                "data_dir": ctx.layout.root.to_string_lossy(),
+                "config": ctx.layout.config().to_string_lossy(),
+                "scanner_registered": scanner_registered,
+                "scanner_present": ctx.scanner_executable().is_some(),
+                "model_registered": model_registered,
+                "model_present": phantom_embed::model_present(&ctx.layout.models()),
+                "starter_repos": starter_added,
+                "note": "Paket terkompresi terpin dipasang dengan init --scanner-archive/--model-archive + SHA-256; jalur lokal --scanner-path/--model-path tetap ada. Unduhan otomatis dari rilis resmi belum tersedia. Tanpa pemindai semua skill dikarantina (fail-closed); tanpa model routing trigger+keyword saja.",
+            });
+            if json { print_json(&out); } else {
+                println!("PhantomSkill siap di {}", ctx.layout.root.display());
+                println!("Pemindai: {}", if out["scanner_present"].as_bool().unwrap_or(false) { "terdaftar" } else { "BELUM terdaftar — semua skill akan dikarantina sampai bundle dipasang" });
+                if !starter_added.is_empty() {
+                    println!("Repo starter ditambahkan: {} (jalankan `phantomskill sync`)", starter_added.join(", "));
+                }
+            }
+            Ok(0)
+        }
+        Command::Repo { action } => {
+            let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
+            match action {
+                RepoAction::Add { url, r#ref, pin } => {
+                    let slug = repo_slug(&url);
+                    let repo = ctx.store.upsert_repo(&slug, &url, &r#ref, pin.as_deref(), "user")?;
+                    ctx.store.audit("repo_add", &serde_json::json!({"slug": slug, "url": url}))?;
+                    if json { print_json(&repo); } else { println!("Repo {} ditambahkan: {}", repo.slug, repo.url); }
+                    Ok(0)
+                }
+                RepoAction::List => {
+                    let repos = ctx.store.list_repos()?;
+                    if json { print_json(&repos); } else {
+                        for r in &repos {
+                            println!("{}  {}  [{}] commit={}", r.slug, r.url, r.sync_status,
+                                     r.last_commit.as_deref().unwrap_or("-"));
+                        }
+                        if repos.is_empty() { println!("Belum ada repo. Tambah: phantomskill repo add <url-github>"); }
+                    }
+                    Ok(0)
+                }
+                RepoAction::Remove { slug } => {
+                    let removed = ctx.store.remove_repo(&slug)?;
+                    ctx.store.audit("repo_remove", &serde_json::json!({"slug": slug}))?;
+                    println!("{}", if removed { format!("Repo {slug} dihapus dari indeks.") }
+                             else { format!("Repo {slug} tidak ditemukan.") });
+                    Ok(if removed { 0 } else { 1 })
+                }
+            }
+        }
+        Command::Sync { repo_slug, strict: _ } => {
+            let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
+            let repos = match &repo_slug {
+                Some(slug) => vec![ctx.store.get_repo(slug)?
+                    .ok_or_else(|| format!("repo {slug} tidak terdaftar"))?],
+                None => ctx.store.list_repos()?,
+            };
+            if repos.is_empty() {
+                return Err("belum ada repo; jalankan init --profile developer atau repo add".into());
+            }
+            let mut summaries = Vec::new();
+            for repo in &repos {
+                summaries.push(sync_repo(&ctx, repo)?);
+            }
+            if json { print_json(&summaries); } else {
+                for s in &summaries {
+                    println!("{} @ {}: {} skill, {} lolos, {} karantina, {} dipindai, {} cache",
+                        s["repo"].as_str().unwrap_or(""), &s["commit"].as_str().unwrap_or("")[..12.min(s["commit"].as_str().unwrap_or("").len())],
+                        s["skills"], s["approved"], s["quarantined"], s["scanned"], s["cached"]);
+                }
+            }
+            Ok(0)
+        }
+        Command::List { status, repo } => {
+            let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
+            let skills = ctx.store.list_skills(status.as_deref(), repo.as_deref())?;
+            if json { print_json(&skills); } else {
+                for s in &skills {
+                    println!("{}  [{}]{}{}  ~{} token  {}", s.id, s.status,
+                        if s.overridden { " override" } else { "" },
+                        if s.baselined { " baseline" } else { "" },
+                        s.est_tokens, s.description.chars().take(80).collect::<String>());
+                }
+                if skills.is_empty() { println!("Tidak ada skill."); }
+            }
+            Ok(0)
+        }
+        Command::Show { skill_id } => {
+            let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
+            let skill = ctx.store.get_skill(&skill_id)?
+                .ok_or_else(|| format!("skill {skill_id} tidak ditemukan"))?;
+            let reasons = ctx.store.latest_scan_reasons(&skill_id)?;
+            if json {
+                print_json(&serde_json::json!({"skill": skill, "latest_scan": reasons}));
+            } else {
+                println!("{} [{}]", skill.id, skill.status);
+                println!("{}", skill.description);
+                println!("commit={} hash={} ~{} token script={} override={} baseline={}",
+                    skill.commit, &skill.content_hash[..12], skill.est_tokens,
+                    skill.has_scripts, skill.overridden, skill.baselined);
+                if let Some((verdict, reasons_json)) = reasons {
+                    println!("Pindai terakhir: {verdict}");
+                    if let Ok(list) = serde_json::from_str::<Vec<String>>(&reasons_json) {
+                        for r in list { println!("  - {r}"); }
+                    }
+                }
+            }
+            Ok(0)
+        }
+        Command::Scan { target } => {
+            let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
+            let path = PathBuf::from(&target);
+            let (skill_id, skill_dir) = if path.is_dir() {
+                (format!("local/{}", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "skill".into())), path)
+            } else if let Some(skill) = ctx.store.get_skill(&target)? {
+                let repo = ctx.store.list_repos()?.into_iter().find(|r| r.id == skill.repo_id)
+                    .ok_or("repo skill tidak ditemukan")?;
+                let dir = ctx.layout.repos().join(&repo.slug).join(&skill.commit).join(&skill.rel_path);
+                (skill.id.clone(), dir)
+            } else {
+                return Err(format!("target {target} bukan folder dan bukan skill terindeks").into());
+            };
+            if !skill_dir.join("SKILL.md").is_file() {
+                return Err(format!("SKILL.md tidak ditemukan di {}", skill_dir.display()).into());
+            }
+            let content_hash = hash_dir(&skill_dir)?;
+            let baseline = baseline_for(&ctx, &skill_id, &content_hash);
+            let job = ScanJob { skill_id: skill_id.clone(), skill_dir, content_hash, baseline };
+            let result = run_scan_job(&ctx.config, ctx.scanner_executable(), ctx.layout.osv(),
+                                      ctx.layout.reports(), &ctx.scanner_version(), job);
+            ctx.store.insert_scan(&result.record)?;
+            ctx.store.audit("scan", &serde_json::json!({"skill_id": skill_id, "verdict": result.record.verdict}))?;
+            if json {
+                print_json(&serde_json::json!({
+                    "skill_id": skill_id, "verdict": result.record.verdict,
+                    "reasons": result.verdict.reasons, "risk_score": result.record.risk_score,
+                    "osv_mode": result.record.osv_mode, "duration_ms": result.record.duration_ms,
+                }));
+            } else {
+                println!("{}: {}", skill_id, result.record.verdict.to_uppercase());
+                for r in &result.verdict.reasons { println!("  - {r}"); }
+                if result.record.osv_mode == "local-fallback" {
+                    println!("  (SC4 tidak lengkap: fallback statis OSV, bukan cek CVE penuh)");
+                }
+            }
+            Ok(if result.verdict.kind == VerdictKind::Pass { 0 } else { 2 })
+        }
+        Command::GateCheckReport { report } => {
+            let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
+            let text = std::fs::read_to_string(&report)?;
+            // Terima laporan mentah SkillSpector atau pembungkus hasil spike {"report": {...}}.
+            let value: serde_json::Value = serde_json::from_str(&text)?;
+            let inner = value.get("report").cloned().unwrap_or(value);
+            let verdict = evaluate_gate(Some(&inner), &[], &ctx.config.security, false);
+            if json {
+                print_json(&serde_json::json!({"verdict": format!("{:?}", verdict.kind).to_lowercase(),
+                                               "reasons": verdict.reasons, "gate_version": verdict.gate_version}));
+            } else {
+                println!("{:?}", verdict.kind);
+                for r in &verdict.reasons { println!("  - {r}"); }
+            }
+            Ok(if verdict.kind == VerdictKind::Pass { 0 } else { 2 })
+        }
+        Command::Quarantine { action } => {
+            let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
+            match action {
+                QuarantineAction::List => {
+                    let skills = ctx.store.list_skills(Some("quarantined"), None)?;
+                    if json { print_json(&skills); } else {
+                        for s in &skills {
+                            println!("{}{}", s.id, if s.overridden { " (override aktif)" } else { "" });
+                        }
+                        if skills.is_empty() { println!("Tidak ada skill karantina."); }
+                    }
+                    Ok(0)
+                }
+                QuarantineAction::Show { skill_id } => {
+                    let skill = ctx.store.get_skill(&skill_id)?
+                        .ok_or_else(|| format!("skill {skill_id} tidak ditemukan"))?;
+                    let reasons = ctx.store.latest_scan_reasons(&skill_id)?;
+                    if json {
+                        print_json(&serde_json::json!({"skill": skill, "latest_scan": reasons}));
+                    } else {
+                        println!("{} [{}]", skill.id, skill.status);
+                        if let Some((verdict, reasons_json)) = reasons {
+                            println!("Verdict pindai: {verdict}");
+                            if let Ok(list) = serde_json::from_str::<Vec<String>>(&reasons_json) {
+                                for r in list { println!("  - {r}"); }
+                            }
+                        }
+                        println!("Override (manusia saja): phantomskill override {} --reason \"...\"", skill.id);
+                    }
+                    Ok(0)
+                }
+            }
+        }
+        Command::Override { skill_id, reason, yes, action } => {
+            let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
+            if let Some(OverrideAction::Revoke { skill_id }) = action {
+                let done = ctx.store.revoke_override(&skill_id)?;
+                println!("{}", if done { format!("Override {skill_id} dicabut.") }
+                         else { format!("Tidak ada override aktif untuk {skill_id}.") });
+                return Ok(if done { 0 } else { 1 });
+            }
+            let skill_id = skill_id.ok_or("skill_id wajib (atau pakai override revoke <skill-id>)")?;
+            let reason = reason.ok_or("--reason wajib untuk override")?;
+            let skill = ctx.store.get_skill(&skill_id)?
+                .ok_or_else(|| format!("skill {skill_id} tidak ditemukan"))?;
+            if skill.status != "quarantined" {
+                return Err(format!("skill {skill_id} berstatus {}, bukan karantina", skill.status).into());
+            }
+            if let Some((_, reasons_json)) = ctx.store.latest_scan_reasons(&skill_id)? {
+                if let Ok(list) = serde_json::from_str::<Vec<String>>(&reasons_json) {
+                    println!("Temuan karantina {skill_id}:");
+                    for r in list { println!("  - {r}"); }
+                }
+            }
+            if !yes {
+                print!("Ketik persis skill id untuk mengonfirmasi override: ");
+                std::io::stdout().flush()?;
+                let mut input = String::new();
+                std::io::stdin().read_line(&mut input)?;
+                if input.trim() != skill_id {
+                    return Err("konfirmasi tidak cocok; override dibatalkan".into());
+                }
+            }
+            ctx.store.add_override(&skill_id, &skill.content_hash, &reason)?;
+            println!("Override tercatat untuk {skill_id} (terikat hash {}; berubah = gugur).",
+                     &skill.content_hash[..12]);
+            Ok(0)
+        }
+        Command::Baseline { action } => {
+            let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
+            match action {
+                BaselineAction::Add { skill_id, file, reason } => {
+                    let skill = ctx.store.get_skill(&skill_id)?
+                        .ok_or_else(|| format!("skill {skill_id} tidak ditemukan"))?;
+                    let content = std::fs::read_to_string(&file)?;
+                    validate_baseline(&content, &ctx.config.security)?;
+                    let dir = ctx.layout.baselines().join(skill_id.replace('/', "__"));
+                    std::fs::create_dir_all(&dir)?;
+                    std::fs::write(dir.join("baseline.yaml"), &content)?;
+                    let meta = serde_json::json!({
+                        "skill_id": skill_id, "content_hash": skill.content_hash,
+                        "commit": skill.commit, "reason": reason,
+                        "reviewed_at": now_rfc3339(), "baseline_hash": baseline_hash(&content),
+                    });
+                    std::fs::write(dir.join("meta.json"), meta.to_string())?;
+                    ctx.store.audit("baseline_add", &meta)?;
+                    println!("Baseline kurasi terpasang untuk {skill_id} (hash {}). Pindai ulang untuk menerapkannya.",
+                             &skill.content_hash[..12]);
+                    Ok(0)
+                }
+                BaselineAction::List => {
+                    let mut items = Vec::new();
+                    if let Ok(entries) = std::fs::read_dir(ctx.layout.baselines()) {
+                        for e in entries.flatten() {
+                            if let Ok(t) = std::fs::read_to_string(e.path().join("meta.json")) {
+                                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) { items.push(v); }
+                            }
+                        }
+                    }
+                    if json { print_json(&items); } else {
+                        for i in &items {
+                            println!("{} commit={} ditinjau={} alasan={}",
+                                i["skill_id"].as_str().unwrap_or(""), i["commit"].as_str().unwrap_or(""),
+                                i["reviewed_at"].as_str().unwrap_or(""), i["reason"].as_str().unwrap_or(""));
+                        }
+                        if items.is_empty() { println!("Belum ada baseline kurasi."); }
+                    }
+                    Ok(0)
+                }
+            }
+        }
+        Command::Config { action } => {
+            let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
+            match action {
+                ConfigAction::Show => {
+                    if json { print_json(&ctx.config); }
+                    else { print!("{}", ctx.config.to_toml()?); }
+                    Ok(0)
+                }
+                ConfigAction::Path => { println!("{}", ctx.layout.config().display()); Ok(0) }
+            }
+        }
+        Command::Starter { profile } => {
+            if profile != "developer" {
+                return Err(format!("profil starter \"{profile}\" belum ada; tersedia: developer").into());
+            }
+            if json {
+                print_json(&STARTER_DEVELOPER.iter()
+                    .map(|(slug, url)| serde_json::json!({"slug": slug, "url": url}))
+                    .collect::<Vec<_>>());
+            } else {
+                println!("Starter developer (daftar alamat repo kurasi; skill tidak dibundel):");
+                for (slug, url) in STARTER_DEVELOPER { println!("  {slug}  {url}"); }
+            }
+            Ok(0)
+        }
+        Command::Doctor => {
+            let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
+            let exe = ctx.scanner_executable();
+            let exe_present = exe.as_ref().map(|p| p.is_file()).unwrap_or(false);
+            let hash_ok = match (&exe, ctx.store.get_meta("scanner_sha256")?) {
+                (Some(p), Some(expected)) if p.is_file() =>
+                    sha256_file(p).map(|h| h == expected).unwrap_or(false),
+                _ => false,
+            };
+            let (approved, quarantined, pending) = ctx.store.counts()?;
+            let warnings = ctx.config.security_warnings();
+            let osv_mode = if ctx.config.security.osv_lookup { "online" }
+                else if ctx.layout.osv().read_dir().map(|mut d| d.next().is_some()).unwrap_or(false) { "local-snapshot" }
+                else { "local-fallback (SC4 tidak lengkap: fallback statis, bukan cek CVE penuh)" };
+            let out = serde_json::json!({
+                "data_dir": ctx.layout.root.to_string_lossy(),
+                "gate_version": GATE_VERSION,
+                "scanner_present": exe_present,
+                "scanner_path": exe.map(|p| p.to_string_lossy().to_string()),
+                "scanner_hash_ok": hash_ok,
+                "scanner_version": ctx.scanner_version(),
+                "osv_mode": osv_mode,
+                "skills_approved": approved, "skills_quarantined": quarantined,
+                "skills_pending": pending,
+                "config_warnings": warnings,
+                "embedding": if phantom_embed::model_present(&ctx.layout.models()) {
+                    "available" } else { "unavailable (model belum terpasang; init --model-path)" },
+                "model": phantom_embed::MODEL_NAME,
+                "model_sha256": phantom_embed::model_hash(&ctx.layout.models()),
+                "embeddings_indexed": ctx.store.embedding_count()?,
+                "mcp": "stdio (phantomskill mcp serve)",
+            });
+            if json { print_json(&out); } else {
+                println!("Data: {}", out["data_dir"].as_str().unwrap_or(""));
+                println!("Gerbang: {GATE_VERSION}");
+                println!("Pemindai: {} (hash {})", if exe_present { "ada" } else { "TIDAK ADA — fail-closed" },
+                         if hash_ok { "cocok" } else { "tidak terverifikasi" });
+                println!("OSV: {osv_mode}");
+                println!("Skill: {approved} lolos, {quarantined} karantina, {pending} menunggu");
+                for w in &warnings { println!("Peringatan config: {w}"); }
+            }
+            Ok(if exe_present { 0 } else { 2 })
+        }
+        Command::Route { task, project, hint, max_skills, token_budget } => {
+            let svc = PhantomService::open(cli.data_dir.as_deref())?;
+            let out = svc.route(&task, project.as_deref().map(|p| p.to_string_lossy()).as_deref(),
+                                hint.as_deref(), max_skills, token_budget)?;
+            if json { print_json(&route_json(&out)); } else {
+                println!("Status: {} (embedding: {}, budget {} token)",
+                         out.status, out.embedding, out.token_budget);
+                for s in &out.skills {
+                    println!("  {}  skor {:.2} [{}] ~{} token — {}",
+                             s.id, s.score, s.confidence, s.est_tokens, s.reason);
+                }
+                for w in &out.withheld {
+                    println!("  ditahan: {} ({})", w["id"].as_str().unwrap_or(""),
+                             w["withheld"].as_str().unwrap_or(""));
+                }
+                println!("{}", out.reason);
+            }
+            Ok(0)
+        }
+        Command::Search { query, limit } => {
+            let svc = PhantomService::open(cli.data_dir.as_deref())?;
+            let skills = svc.search(&query, limit)?;
+            if json {
+                print_json(&serde_json::json!({"query": query,
+                    "skills": skills.iter().map(skill_json).collect::<Vec<_>>()}));
+            } else {
+                for s in &skills {
+                    println!("{}  skor {:.2} ~{} token — {}", s.id, s.score, s.est_tokens, s.reason);
+                }
+                if skills.is_empty() { println!("Tidak ada skill lolos yang cocok."); }
+            }
+            Ok(0)
+        }
+        Command::Index { embed } => {
+            let svc = PhantomService::open(cli.data_dir.as_deref())?;
+            if embed {
+                // Paksa embed ulang: hapus penanda hash agar semua dianggap basi.
+                let store = svc.store.lock().unwrap();
+                for s in store.list_skills(Some("approved"), None)? {
+                    store.set_meta(&format!("embedding_hash:{}", s.id), "")?;
+                }
+            }
+            let out = svc.build_index()?;
+            if json { print_json(&out); } else {
+                println!("Indeks: {} skill lolos, {} terindeks, {} embedding baru (embedding: {})",
+                    out["approved_skills"], out["indexed"], out["embedded_new"],
+                    out["embedding"].as_str().unwrap_or("unavailable"));
+            }
+            Ok(0)
+        }
+        Command::Profile { action } => {
+            let svc = PhantomService::open(cli.data_dir.as_deref())?;
+            match action {
+                ProfileAction::Show { project } => {
+                    let path = project.unwrap_or_else(|| PathBuf::from("."));
+                    let profile = phantom_route::detect_profile(&path);
+                    if json { print_json(&profile); } else {
+                        println!("Profil {}: jenis={} bahasa={} framework={} penanda={}",
+                            path.display(), profile.kind, profile.languages.join(","),
+                            profile.frameworks.join(","), profile.markers.join(","));
+                    }
+                    Ok(0)
+                }
+                ProfileAction::Clear { project } => {
+                    let path = project.unwrap_or_else(|| PathBuf::from("."));
+                    let hash = phantom_core::sha256_hex(path.to_string_lossy().as_bytes());
+                    let done = svc.store.lock().unwrap().clear_profile(&hash)?;
+                    println!("{}", if done { "Profil proyek dihapus." }
+                             else { "Tidak ada profil tersimpan untuk path itu." });
+                    Ok(0)
+                }
+            }
+        }
+        Command::Learning { action } => {
+            let svc = PhantomService::open(cli.data_dir.as_deref())?;
+            let store = svc.store.lock().unwrap();
+            match action {
+                LearningAction::Show => {
+                    let events = store.learning_events()?;
+                    let on = store.get_meta("learning_enabled")?.as_deref() != Some("off");
+                    if json {
+                        print_json(&serde_json::json!({"enabled": on,
+                            "events": events.iter().map(|(e, s, ts)| serde_json::json!(
+                                {"event": e, "skill_id": s, "epoch": ts})).collect::<Vec<_>>()}));
+                    } else {
+                        println!("Learning lokal: {} ({} peristiwa)", if on { "aktif" } else { "mati" },
+                                 events.len());
+                        for (e, s, _) in &events { println!("  {e} {s}"); }
+                    }
+                    Ok(0)
+                }
+                LearningAction::Clear => {
+                    let n = store.clear_learning()?;
+                    println!("{n} peristiwa learning dihapus.");
+                    Ok(0)
+                }
+                LearningAction::Off => {
+                    store.set_meta("learning_enabled", "off")?;
+                    store.clear_learning()?;
+                    println!("Learning lokal dimatikan dan riwayat dihapus.");
+                    Ok(0)
+                }
+                LearningAction::On => {
+                    store.set_meta("learning_enabled", "on")?;
+                    println!("Learning lokal diaktifkan.");
+                    Ok(0)
+                }
+            }
+        }
+        Command::Mcp { action } => {
+            match action {
+                McpAction::Serve => {
+                    let svc = std::sync::Arc::new(PhantomService::open(cli.data_dir.as_deref())?);
+                    let runtime = tokio::runtime::Builder::new_multi_thread()
+                        .enable_all().build()?;
+                    runtime.block_on(phantom_mcp::serve_stdio(svc))
+                        .map_err(|e| -> phantom_core::BoxError { e.to_string().into() })?;
+                    Ok(0)
+                }
+            }
+        }
+    }
+}

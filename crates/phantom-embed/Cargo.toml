@@ -1,0 +1,11 @@
+[package]
+name = "phantom-embed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+phantom-core.workspace = true
+# Tanpa hf-hub: model hanya dari file lokal terdaftar (init --model-path),
+# terverifikasi SHA-256. Tidak ada unduhan diam-diam dari panggilan route/MCP.
+fastembed = { version = "=7.8.2", default-features = false, features = ["onnx", "ort-load-dynamic", "onig"] }

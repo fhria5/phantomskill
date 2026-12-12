@@ -1,0 +1,16 @@
+[package]
+name = "phantom-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+phantom-core.workspace = true
+phantom-store.workspace = true
+phantom-route.workspace = true
+phantom-embed.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rmcp = { version = "=3.13.0", features = ["server", "macros", "transport-io"] }
+schemars = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std", "sync"] }

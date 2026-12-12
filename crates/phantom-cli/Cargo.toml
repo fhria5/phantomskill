@@ -1,0 +1,24 @@
+[package]
+name = "phantom-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "phantomskill"
+path = "src/main.rs"
+
+[dependencies]
+phantom-core.workspace = true
+phantom-store.workspace = true
+phantom-security.workspace = true
+phantom-index.workspace = true
+phantom-sync.workspace = true
+phantom-embed.workspace = true
+phantom-route.workspace = true
+phantom-mcp.workspace = true
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+sha2.workspace = true
