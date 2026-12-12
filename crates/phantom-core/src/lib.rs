@@ -13,7 +13,7 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, BoxError>;
 
 pub const GATE_VERSION: &str = "gate-1.1.1";
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -37,6 +37,9 @@ pub struct RoutingConfig {
     pub confidence_threshold: f64,
     pub suggestion_threshold: f64,
     pub allow_truncate: bool,
+    /// Override lokal negative triggers per skill_id (spec v0.2.0 §4.1):
+    /// `[routing.negative] "repo/skill" = ["spreadsheet", "excel"]`.
+    pub negative: BTreeMap<String, Vec<String>>,
 }
 impl Default for RoutingConfig {
     fn default() -> Self {
@@ -47,6 +50,7 @@ impl Default for RoutingConfig {
             confidence_threshold: 0.55,
             suggestion_threshold: 0.35,
             allow_truncate: false,
+            negative: BTreeMap::new(),
         }
     }
 }
@@ -131,12 +135,15 @@ impl Default for SyncConfig {
 pub struct LearningConfig {
     pub enabled: bool,
     pub half_life_days: u64,
+    /// Jendela atribusi route->load (menit); 0 = atribusi dimatikan.
+    pub attribution_window_mins: u64,
 }
 impl Default for LearningConfig {
     fn default() -> Self {
         Self {
             enabled: true,
             half_life_days: 90,
+            attribution_window_mins: 30,
         }
     }
 }
@@ -209,6 +216,29 @@ impl Config {
         }
         if self.update.release_channel != "stable" {
             return Err("update.release_channel hanya \"stable\" yang didukung".into());
+        }
+        if self.learning.attribution_window_mins > 1440 {
+            return Err("learning.attribution_window_mins harus 0..=1440".into());
+        }
+        for (skill_id, entries) in &self.routing.negative {
+            if skill_id.trim().is_empty() {
+                return Err("routing.negative: skill_id tidak boleh kosong".into());
+            }
+            if entries.len() > 16 {
+                return Err(format!(
+                    "routing.negative[{skill_id:?}] maks 16 entri, bukan {}",
+                    entries.len()
+                )
+                .into());
+            }
+            for e in entries {
+                if e.trim().is_empty() || e.chars().count() > 40 {
+                    return Err(format!(
+                        "routing.negative[{skill_id:?}] entri harus 1..=40 char: {e:?}"
+                    )
+                    .into());
+                }
+            }
         }
         Ok(())
     }
@@ -503,6 +533,12 @@ pub fn now_rfc3339() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
+    rfc3339_from_epoch(secs)
+}
+
+/// Format epoch detik UTC sebagai RFC3339 `YYYY-MM-DDTHH:MM:SSZ`
+/// (pola yang sama dengan `now_rfc3339`, leksikografis = kronologis).
+pub fn rfc3339_from_epoch(secs: i64) -> String {
     let (y, mo, d, h, mi, s) = epoch_to_utc(secs);
     format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
 }
@@ -592,5 +628,44 @@ mod tests {
     fn epoch_known() {
         assert_eq!(epoch_to_utc(0), (1970, 1, 1, 0, 0, 0));
         assert_eq!(epoch_to_utc(1797018628).0, 2026);
+    }
+
+    #[test]
+    fn config_v020_learning_and_routing_negative() {
+        let c = Config::default();
+        assert_eq!(c.learning.attribution_window_mins, 30);
+        assert!(c.routing.negative.is_empty());
+        assert_eq!(SCHEMA_VERSION, 2);
+        let mut c = Config::default();
+        c.learning.attribution_window_mins = 1441;
+        assert!(c.validate().is_err());
+        c.learning.attribution_window_mins = 0; // atribusi mati: sah
+        assert!(c.validate().is_ok());
+        // TOML [routing.negative] + [learning] terparse.
+        let cfg: Config = toml::from_str(
+            "[learning]\nattribution_window_mins = 45\n[routing.negative]\n\"acme/pdf\" = [\"spreadsheet\", \"excel\"]\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.learning.attribution_window_mins, 45);
+        assert_eq!(
+            cfg.routing.negative["acme/pdf"],
+            vec!["spreadsheet", "excel"]
+        );
+        assert!(cfg.validate().is_ok());
+        // Batas 16 entri / 40 char.
+        let mut c = Config::default();
+        c.routing
+            .negative
+            .insert("a/b".into(), (0..17).map(|i| format!("x{i}")).collect());
+        assert!(c.validate().is_err());
+        let mut c = Config::default();
+        c.routing
+            .negative
+            .insert("a/b".into(), vec!["x".repeat(41)]);
+        assert!(c.validate().is_err());
+        // Roundtrip to_toml tidak rusak oleh tabel bersarang.
+        let text = cfg.to_toml().unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.routing.negative["acme/pdf"].len(), 2);
     }
 }

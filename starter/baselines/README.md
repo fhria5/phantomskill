@@ -28,9 +28,13 @@ baseline dari dalam repo skill tidak pernah dipakai.
 2. Tulis entri hanya untuk temuan yang terbukti false positive atau perilaku
    terdokumentasi yang diterima; temuan keras tidak masuk baseline.
 3. Perbarui `manifest.toml` (commit, content_hash, jumlah entri, tanggal).
-4. Pasang ke instalasi lokal dengan
+4. Pasang ke instalasi lokal dengan `phantomskill baseline sync`
+   (paket rilis terverifikasi SHA-256; `--from-dir starter/baselines`
+   untuk folder ini langsung) atau per skill dengan
    `phantomskill baseline add <skill_id> <file.yaml> --reason "<alasan>"`,
-   lalu pindai ulang dan catat angka sebelum/sesudah.
+   lalu pindai ulang dan catat angka sebelum/sesudah. `baseline sync`
+   hanya memasang entri yang content_hash-nya cocok, tidak menimpa
+   baseline pengguna, dan tidak menyentuh override.
 5. Audit berkala bersama daftar starter: cocokkan content_hash, baca ulang
    alasan tiap entri, hapus entri yang alasannya tidak lagi berlaku.
 

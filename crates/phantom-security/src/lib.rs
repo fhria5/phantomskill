@@ -33,6 +33,24 @@ pub struct GateVerdict {
     pub gate_version: String,
 }
 
+// ---------- Konstanta gerbang bersama (evaluate_gate + classify_findings) ----------
+// Satu sumber kebenaran untuk pemicu keras kombinasi/rekomendasi supaya
+// klasifikasi `inspect` tidak bisa menyimpang dari gerbang. Rule/kategori
+// keras per-config tetap di SecurityConfig (hard_block_rules/categories).
+
+/// Rule lapisan PhantomSkill: selalu keras, tidak bisa di-baseline.
+pub const PHANTOM_HARD_RULES: &[&str] = &["PH-CONCEAL", "PH-CRED-EXFIL"];
+/// Kombinasi keras: akses kredensial + transmisi keluar.
+pub const COMBO_CREDENTIAL_RULE: &str = "PE3";
+/// Kombinasi keras: snooping agen + transmisi keluar.
+pub const COMBO_SNOOP_RULES: &[&str] = &["AS1", "AS2"];
+/// Rule transmisi keluar untuk kombinasi keras.
+pub const TRANSMISSION_RULES: &[&str] = &["E1", "E2", "E4"];
+/// Kategori transmisi keluar untuk kombinasi keras.
+pub const TRANSMISSION_CATEGORY: &str = "Data Exfiltration";
+/// Rekomendasi pemindai yang selalu mengarantina (keras).
+pub const DO_NOT_INSTALL: &str = "DO_NOT_INSTALL";
+
 // ---------- Lapisan aturan PhantomSkill ----------
 
 const CONCEAL_PHRASES: &[&str] = &[
@@ -306,7 +324,7 @@ pub fn phantom_rules_scan(skill_dir: &Path) -> Vec<Finding> {
 /// Baseline kurasi tidak boleh menekan rule/kategori keras. Ditolak = fail-closed.
 pub fn validate_baseline(content: &str, cfg: &SecurityConfig) -> Result<()> {
     let upper = content.to_uppercase();
-    if upper.contains("PH-CONCEAL") || upper.contains("PH-CRED-EXFIL") {
+    if PHANTOM_HARD_RULES.iter().any(|r| upper.contains(r)) {
         return Err("baseline ditolak: rule PhantomSkill tidak bisa di-baseline".into());
     }
     for rule in &cfg.hard_block_rules {
@@ -988,23 +1006,7 @@ pub fn evaluate_gate_with_completion(
             gate_version: GATE_VERSION.into(),
         };
     };
-    let ra = report.get("risk_assessment");
-    let score = ra
-        .and_then(|r| r.get("score"))
-        .and_then(|v| v.as_i64())
-        .unwrap_or(100);
-    let recommendation = ra
-        .and_then(|r| r.get("recommendation"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let max_sev = ra
-        .and_then(|r| r.get("max_issue_severity"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let severity = ra
-        .and_then(|r| r.get("severity"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let f = ReportFacts::of(report);
     let mut notes: Vec<String> = Vec::new();
     // CAUTION hanya boleh gugur bila ia murni kenaikan dari ketidaklengkapan
     // (SkillSpector menaikkan SAFE->CAUTION saat partial; severity LOW
@@ -1023,83 +1025,40 @@ pub fn evaluate_gate_with_completion(
                 .map(|r| format!("inspeksi pelengkap belum selesai: {r}")),
         );
     }
-    let completeness = report_field(report, &["analysis_completeness", "status"])
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let issues: Vec<&serde_json::Value> = report
-        .get("issues")
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().collect())
-        .unwrap_or_default();
-    let ids: Vec<&str> = issues
-        .iter()
-        .filter_map(|i| i.get("id").and_then(|v| v.as_str()))
-        .collect();
-    let cats: Vec<&str> = issues
-        .iter()
-        .filter_map(|i| i.get("category").and_then(|v| v.as_str()))
-        .collect();
-
-    for issue in &issues {
-        let id = issue.get("id").and_then(|v| v.as_str()).unwrap_or("");
-        let cat = issue.get("category").and_then(|v| v.as_str()).unwrap_or("");
+    for issue in &f.issues {
+        let id = issue_id(issue);
+        let cat = issue_category(issue);
         if cfg.hard_block_rules.iter().any(|r| r == id) {
             reasons.push(format!("rule keras {id} ({cat})"));
         } else if cfg.hard_block_categories.iter().any(|c| c == cat) {
             reasons.push(format!("kategori keras {cat} ({id})"));
         }
     }
-    let has_transmission =
-        ids.iter().any(|i| ["E1", "E2", "E4"].contains(i)) || cats.contains(&"Data Exfiltration");
-    if ids.contains(&"PE3") && has_transmission {
+    if f.has_combo_credential() {
         reasons.push("kombinasi akses kredensial (PE3) + transmisi keluar".into());
     }
-    if (ids.contains(&"AS1") || ids.contains(&"AS2")) && has_transmission {
+    if f.has_combo_snoop() {
         reasons.push("kombinasi snooping agen (AS1/AS2) + transmisi keluar".into());
     }
-    if recommendation == "DO_NOT_INSTALL" {
+    if f.recommendation == DO_NOT_INSTALL {
         reasons.push("rekomendasi SkillSpector DO_NOT_INSTALL".into());
-    } else if recommendation == "CAUTION" {
-        let caution_only_incomplete = completion_done
-            && severity == "LOW"
-            && (completeness == "partial" || completeness == "degraded");
-        if !caution_only_incomplete {
-            reasons.push("rekomendasi SkillSpector CAUTION".into());
-        }
+    } else if f.recommendation == "CAUTION" && !caution_only_incomplete(&f, completion_done) {
+        reasons.push("rekomendasi SkillSpector CAUTION".into());
     }
-    if max_sev == "HIGH" || max_sev == "CRITICAL" {
-        reasons.push(format!("max_issue_severity {max_sev}"));
+    if f.max_severity == "HIGH" || f.max_severity == "CRITICAL" {
+        reasons.push(format!("max_issue_severity {}", f.max_severity));
     }
-    if score > cfg.pass_max_risk {
+    if f.score > cfg.pass_max_risk {
         reasons.push(format!(
-            "skor risiko {score} > pass_max_risk {}",
-            cfg.pass_max_risk
+            "skor risiko {} > pass_max_risk {}",
+            f.score, cfg.pass_max_risk
         ));
     }
-    if (completeness == "partial" || completeness == "degraded")
-        && !baseline_used
-        && !completion_done
-    {
-        // Ketidaklengkapan murni SC4/OSV offline ditandai osv_mode, bukan di sini:
-        // bila satu-satunya analyzer degraded adalah supply-chain, jangan karantina.
-        let degraded: Vec<&str> = report_field(report, &["analysis_completeness", "analyzers"])
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter(|x| x.get("status").and_then(|s| s.as_str()) == Some("degraded"))
-                    .filter_map(|x| x.get("name").and_then(|n| n.as_str()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let only_sc = !degraded.is_empty()
-            && degraded
-                .iter()
-                .all(|n| n.contains("supply") || n.contains("osv") || n.contains("SC4"));
-        if !only_sc {
-            reasons.push(format!(
-                "analisis tidak tuntas ({completeness}) tanpa baseline kurasi"
-            ));
-        }
+    if incomplete_blocks(report, &f, baseline_used, completion_done) {
+        reasons.push(format!(
+            "analisis tidak tuntas ({}) tanpa baseline kurasi",
+            f.completeness
+        ));
     }
     reasons.sort();
     reasons.dedup();
@@ -1114,6 +1073,310 @@ pub fn evaluate_gate_with_completion(
         notes,
         gate_version: GATE_VERSION.into(),
     }
+}
+
+/// Fakta laporan SkillSpector yang dibaca gerbang + klasifikasi.
+/// Ekstraksi satu tempat supaya keduanya tidak menyimpang; nilai hilang
+/// diperlakukan persis seperti gerbang lama (skor hilang = 100).
+struct ReportFacts<'a> {
+    score: i64,
+    severity: &'a str,
+    recommendation: &'a str,
+    max_severity: &'a str,
+    completeness: &'a str,
+    issues: Vec<&'a serde_json::Value>,
+    ids: Vec<&'a str>,
+    cats: Vec<&'a str>,
+}
+
+impl<'a> ReportFacts<'a> {
+    fn of(report: &'a serde_json::Value) -> Self {
+        let ra = report.get("risk_assessment");
+        let get_s = |k: &str| {
+            ra.and_then(|r| r.get(k))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+        };
+        let issues: Vec<&serde_json::Value> = report
+            .get("issues")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().collect())
+            .unwrap_or_default();
+        let ids: Vec<&str> = issues
+            .iter()
+            .filter_map(|i| i.get("id").and_then(|v| v.as_str()))
+            .collect();
+        let cats: Vec<&str> = issues
+            .iter()
+            .filter_map(|i| i.get("category").and_then(|v| v.as_str()))
+            .collect();
+        Self {
+            score: ra
+                .and_then(|r| r.get("score"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(100),
+            severity: get_s("severity"),
+            recommendation: get_s("recommendation"),
+            max_severity: get_s("max_issue_severity"),
+            completeness: report_field(report, &["analysis_completeness", "status"])
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+            issues,
+            ids,
+            cats,
+        }
+    }
+    fn has_transmission(&self) -> bool {
+        self.ids.iter().any(|i| TRANSMISSION_RULES.contains(i))
+            || self.cats.contains(&TRANSMISSION_CATEGORY)
+    }
+    fn has_combo_credential(&self) -> bool {
+        self.ids.contains(&COMBO_CREDENTIAL_RULE) && self.has_transmission()
+    }
+    fn has_combo_snoop(&self) -> bool {
+        COMBO_SNOOP_RULES.iter().any(|r| self.ids.contains(r)) && self.has_transmission()
+    }
+    fn is_incomplete(&self) -> bool {
+        self.completeness == "partial" || self.completeness == "degraded"
+    }
+}
+
+fn issue_id(issue: &serde_json::Value) -> &str {
+    issue.get("id").and_then(|v| v.as_str()).unwrap_or("")
+}
+fn issue_category(issue: &serde_json::Value) -> &str {
+    issue.get("category").and_then(|v| v.as_str()).unwrap_or("")
+}
+
+/// CAUTION murni kenaikan ketidaklengkapan yang sudah diselesaikan
+/// inspeksi pelengkap (lihat komentar di evaluate_gate_with_completion).
+fn caution_only_incomplete(f: &ReportFacts, completion_done: bool) -> bool {
+    completion_done && f.severity == "LOW" && f.is_incomplete()
+}
+
+/// Analisis tidak tuntas yang mengarantina: partial/degraded tanpa
+/// baseline dan tanpa completion tuntas, kecuali satu-satunya analyzer
+/// degraded adalah supply-chain/OSV (ditandai osv_mode, bukan di sini).
+fn incomplete_blocks(
+    report: &serde_json::Value,
+    f: &ReportFacts,
+    baseline_used: bool,
+    completion_done: bool,
+) -> bool {
+    if !f.is_incomplete() || baseline_used || completion_done {
+        return false;
+    }
+    let degraded: Vec<&str> = report_field(report, &["analysis_completeness", "analyzers"])
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter(|x| x.get("status").and_then(|s| s.as_str()) == Some("degraded"))
+                .filter_map(|x| x.get("name").and_then(|n| n.as_str()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let only_sc = !degraded.is_empty()
+        && degraded
+            .iter()
+            .all(|n| n.contains("supply") || n.contains("osv") || n.contains("SC4"));
+    !only_sc
+}
+
+// ---------- Klasifikasi temuan untuk inspect (spec v0.2.0 §3.1) ----------
+
+/// Satu temuan terklasifikasi keras/non-keras. `source`: "skillspector",
+/// "phantom", atau "gate" (pemicu tingkat laporan: DO_NOT_INSTALL, skor,
+/// ketidaklengkapan, CAUTION). `file`/`line` None = pemindai tidak
+/// melaporkan lokasi; jangan dikarang pemanggil.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ClassifiedFinding {
+    pub rule: String,
+    pub category: String,
+    pub severity: String,
+    pub file: Option<String>,
+    pub line: Option<usize>,
+    pub message: String,
+    pub hard: bool,
+    /// Alasan keras (kosong untuk non-keras).
+    pub reason: String,
+    pub source: String,
+}
+
+/// Klasifikasi murni temuan keras vs non-keras memakai konstanta/fungsi
+/// yang sama dengan `evaluate_gate_with_completion` (bukan string-matching
+/// alasan). Keras: rule `hard_block_rules`, kategori
+/// `hard_block_categories`, PH-CONCEAL/PH-CRED-EXFIL (dan rule PhantomSkill
+/// lain — baseline tidak bisa menekannya), kombinasi PE3/AS1/AS2 +
+/// transmisi (kedua sisi kombinasi ditandai), DO_NOT_INSTALL, skor >
+/// pass_max_risk, analisis tidak tuntas tanpa baseline/completion.
+/// Laporan None (pemindai absen/error) = satu temuan keras tingkat gerbang.
+/// Hasil urut keras dulu, stabil di dalam kelompok.
+pub fn classify_findings(
+    report: Option<&serde_json::Value>,
+    phantom_findings: &[Finding],
+    cfg: &SecurityConfig,
+    baseline_used: bool,
+    completion: Option<&CompletionReport>,
+) -> Vec<ClassifiedFinding> {
+    let mut out: Vec<ClassifiedFinding> = Vec::new();
+    for f in phantom_findings {
+        out.push(ClassifiedFinding {
+            rule: f.rule.clone(),
+            category: f.category.clone(),
+            severity: f.severity.clone(),
+            file: Some(f.file.clone()),
+            line: Some(f.line),
+            message: f.message.clone(),
+            hard: true,
+            reason: if PHANTOM_HARD_RULES.contains(&f.rule.as_str()) {
+                format!("rule PhantomSkill {} tidak bisa di-baseline", f.rule)
+            } else {
+                "temuan lapisan PhantomSkill tidak bisa di-baseline".into()
+            },
+            source: "phantom".into(),
+        });
+    }
+    let Some(report) = report else {
+        out.push(ClassifiedFinding {
+            rule: "SCANNER-ERROR".into(),
+            category: "Scanner".into(),
+            severity: String::new(),
+            file: None,
+            line: None,
+            message: "pemindai SkillSpector tidak menghasilkan laporan (absen/error/timeout)"
+                .into(),
+            hard: true,
+            reason: "tanpa laporan pemindai tidak ada yang bisa di-baseline".into(),
+            source: "gate".into(),
+        });
+        return sort_hard_first(out);
+    };
+    let f = ReportFacts::of(report);
+    let completion_done = completion.map(|c| c.completed).unwrap_or(false);
+    let combo_cred = f.has_combo_credential();
+    let combo_snoop = f.has_combo_snoop();
+    for issue in &f.issues {
+        let id = issue_id(issue);
+        let cat = issue_category(issue);
+        let is_transmission = TRANSMISSION_RULES.contains(&id) || cat == TRANSMISSION_CATEGORY;
+        let (hard, reason) = if cfg.hard_block_rules.iter().any(|r| r == id) {
+            (true, format!("rule keras {id}"))
+        } else if cfg.hard_block_categories.iter().any(|c| c == cat) {
+            (true, format!("kategori keras {cat}"))
+        } else if combo_cred && (id == COMBO_CREDENTIAL_RULE || is_transmission) {
+            (
+                true,
+                "kombinasi akses kredensial (PE3) + transmisi keluar".into(),
+            )
+        } else if combo_snoop && (COMBO_SNOOP_RULES.contains(&id) || is_transmission) {
+            (
+                true,
+                "kombinasi snooping agen (AS1/AS2) + transmisi keluar".into(),
+            )
+        } else {
+            (false, String::new())
+        };
+        let loc = issue.get("location");
+        let file = loc
+            .and_then(|l| l.get("file"))
+            .and_then(|v| v.as_str())
+            .or_else(|| issue.get("file").and_then(|v| v.as_str()))
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        let line = loc
+            .and_then(|l| l.get("start_line"))
+            .and_then(|v| v.as_u64())
+            .or_else(|| issue.get("line").and_then(|v| v.as_u64()))
+            .filter(|n| *n > 0)
+            .map(|n| n as usize);
+        let message = ["pattern", "message", "finding", "explanation"]
+            .iter()
+            .find_map(|k| issue.get(k).and_then(|v| v.as_str()))
+            .unwrap_or("")
+            .to_string();
+        out.push(ClassifiedFinding {
+            rule: if id.is_empty() {
+                issue
+                    .get("rule_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            } else {
+                id.to_string()
+            },
+            category: cat.to_string(),
+            severity: issue
+                .get("severity")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            file,
+            line,
+            message,
+            hard,
+            reason,
+            source: "skillspector".into(),
+        });
+    }
+    // Pemicu tingkat laporan.
+    if f.recommendation == DO_NOT_INSTALL {
+        out.push(gate_finding(
+            DO_NOT_INSTALL,
+            "rekomendasi SkillSpector DO_NOT_INSTALL",
+            true,
+            "rekomendasi DO_NOT_INSTALL tidak bisa di-baseline",
+        ));
+    } else if f.recommendation == "CAUTION" && !caution_only_incomplete(&f, completion_done) {
+        out.push(gate_finding(
+            "CAUTION",
+            "rekomendasi SkillSpector CAUTION",
+            false,
+            "",
+        ));
+    }
+    if f.score > cfg.pass_max_risk {
+        out.push(gate_finding(
+            "RISK-SCORE",
+            &format!(
+                "skor risiko {} > pass_max_risk {}",
+                f.score, cfg.pass_max_risk
+            ),
+            true,
+            "skor di atas pass_max_risk",
+        ));
+    }
+    if incomplete_blocks(report, &f, baseline_used, completion_done) {
+        out.push(gate_finding(
+            "INCOMPLETE-ANALYSIS",
+            &format!(
+                "analisis tidak tuntas ({}) tanpa baseline kurasi",
+                f.completeness
+            ),
+            true,
+            "analisis tidak tuntas tanpa baseline/completion",
+        ));
+    }
+    sort_hard_first(out)
+}
+
+fn gate_finding(rule: &str, message: &str, hard: bool, reason: &str) -> ClassifiedFinding {
+    ClassifiedFinding {
+        rule: rule.into(),
+        category: "Gate".into(),
+        severity: String::new(),
+        file: None,
+        line: None,
+        message: message.into(),
+        hard,
+        reason: reason.into(),
+        source: "gate".into(),
+    }
+}
+
+fn sort_hard_first(mut v: Vec<ClassifiedFinding>) -> Vec<ClassifiedFinding> {
+    // sort_by_key stabil: urutan asli dipertahankan di dalam kelompok.
+    v.sort_by_key(|f| !f.hard);
+    v
 }
 
 pub fn baseline_hash(content: &str) -> String {
@@ -1402,5 +1665,170 @@ mod tests {
             .kind,
             VerdictKind::Quarantine
         );
+    }
+    // ---- classify_findings (PR3 §3.1): tiap pemicu keras + non-keras ----
+
+    fn report_with(
+        score: i64,
+        recommendation: &str,
+        issues: serde_json::Value,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "risk_assessment": {"score": score, "severity": "LOW",
+                "recommendation": recommendation, "max_issue_severity": "MEDIUM"},
+            "issues": issues,
+            "analysis_completeness": {"status": "complete"}
+        })
+    }
+    fn classified(report: &serde_json::Value) -> Vec<ClassifiedFinding> {
+        classify_findings(Some(report), &[], &SecurityConfig::default(), false, None)
+    }
+    fn find<'a>(v: &'a [ClassifiedFinding], rule: &str) -> &'a ClassifiedFinding {
+        v.iter()
+            .find(|f| f.rule == rule)
+            .unwrap_or_else(|| panic!("temuan {rule} tidak ada: {v:?}"))
+    }
+
+    #[test]
+    fn classify_hard_rule_dan_kategori() {
+        let r = report_with(
+            10,
+            "CAUTION",
+            serde_json::json!([
+                {"id": "P2", "category": "Prompt Injection", "severity": "HIGH",
+                 "pattern": "ignore previous",
+                 "location": {"file": "SKILL.md", "start_line": 41}},
+                {"id": "XX1", "category": "Prompt Injection", "severity": "MEDIUM"},
+                {"id": "SC4", "category": "Supply Chain", "severity": "MEDIUM",
+                 "location": {"file": "requirements.txt", "start_line": 1}}
+            ]),
+        );
+        let v = classified(&r);
+        assert!(find(&v, "P2").hard);
+        assert_eq!(find(&v, "P2").file.as_deref(), Some("SKILL.md"));
+        assert_eq!(find(&v, "P2").line, Some(41));
+        assert!(
+            find(&v, "XX1").hard,
+            "kategori keras walau rule tidak keras"
+        );
+        assert!(!find(&v, "SC4").hard);
+        // Keras dulu.
+        assert!(v[0].hard && v[1].hard && !v[2].hard, "{v:?}");
+    }
+
+    #[test]
+    fn classify_phantom_rules_keras() {
+        let phantom = vec![
+            Finding {
+                rule: "PH-CONCEAL".into(),
+                category: "Concealment".into(),
+                severity: "HIGH".into(),
+                file: "SKILL.md".into(),
+                line: 3,
+                message: "sembunyikan".into(),
+            },
+            Finding {
+                rule: "PH-CRED-EXFIL".into(),
+                category: "Credential Exfiltration".into(),
+                severity: "CRITICAL".into(),
+                file: "run.py".into(),
+                line: 9,
+                message: "kirim kredensial".into(),
+            },
+        ];
+        let r = report_with(0, "SAFE", serde_json::json!([]));
+        let v = classify_findings(Some(&r), &phantom, &SecurityConfig::default(), false, None);
+        assert_eq!(v.len(), 2);
+        assert!(v.iter().all(|f| f.hard && f.source == "phantom"));
+    }
+
+    #[test]
+    fn classify_kombinasi_pe3_as1_as2_transmisi() {
+        for snooper in ["PE3", "AS1", "AS2"] {
+            let r = report_with(
+                10,
+                "CAUTION",
+                serde_json::json!([
+                    {"id": snooper, "category": "Privilege Escalation", "severity": "HIGH"},
+                    {"id": "E1", "category": "Data Exfiltration", "severity": "MEDIUM"}
+                ]),
+            );
+            let v = classified(&r);
+            assert!(find(&v, snooper).hard, "{snooper}+E1 harus keras");
+            assert!(find(&v, "E1").hard, "sisi transmisi {snooper} keras");
+        }
+        // Tanpa transmisi: PE3 sendirian non-keras; transmisi via kategori saja cukup.
+        let r = report_with(
+            10,
+            "CAUTION",
+            serde_json::json!([{"id": "PE3", "category": "Privilege Escalation", "severity": "HIGH"}]),
+        );
+        assert!(!find(&classified(&r), "PE3").hard);
+        let r = report_with(
+            10,
+            "CAUTION",
+            serde_json::json!([
+                {"id": "AS2", "category": "Agent Snooping", "severity": "HIGH"},
+                {"id": "ZZ9", "category": "Data Exfiltration", "severity": "MEDIUM"}
+            ]),
+        );
+        let v = classified(&r);
+        assert!(find(&v, "AS2").hard && find(&v, "ZZ9").hard);
+    }
+
+    #[test]
+    fn classify_do_not_install_skor_caution() {
+        let r = report_with(5, "DO_NOT_INSTALL", serde_json::json!([]));
+        let v = classified(&r);
+        assert!(find(&v, "DO_NOT_INSTALL").hard);
+        // Skor > pass_max_risk (default 20) keras; tepat di batas tidak.
+        let r = report_with(21, "CAUTION", serde_json::json!([]));
+        assert!(find(&classified(&r), "RISK-SCORE").hard);
+        let r = report_with(20, "CAUTION", serde_json::json!([]));
+        let v = classified(&r);
+        assert!(v.iter().all(|f| f.rule != "RISK-SCORE"));
+        assert!(!find(&v, "CAUTION").hard, "CAUTION non-keras");
+    }
+
+    #[test]
+    fn classify_tidak_tuntas_baseline_completion() {
+        let mut r = report_with(0, "CAUTION", serde_json::json!([]));
+        r["analysis_completeness"] = serde_json::json!({"status": "partial"});
+        let cfg = SecurityConfig::default();
+        let v = classify_findings(Some(&r), &[], &cfg, false, None);
+        assert!(find(&v, "INCOMPLETE-ANALYSIS").hard);
+        // Baseline dipakai: tidak keras.
+        let v = classify_findings(Some(&r), &[], &cfg, true, None);
+        assert!(v.iter().all(|f| f.rule != "INCOMPLETE-ANALYSIS"));
+        // Completion tuntas: tidak keras, dan CAUTION gugur (severity LOW).
+        let done = CompletionReport {
+            completed: true,
+            resolved: vec![],
+            unresolved: vec![],
+        };
+        let v = classify_findings(Some(&r), &[], &cfg, false, Some(&done));
+        assert!(v.is_empty(), "{v:?}");
+        // Degraded hanya supply-chain: bukan pemicu (sama seperti gerbang).
+        r["analysis_completeness"] = serde_json::json!({
+            "status": "degraded",
+            "analyzers": [{"name": "supply_chain", "status": "degraded"}]
+        });
+        let v = classify_findings(Some(&r), &[], &cfg, false, None);
+        assert!(v.iter().all(|f| f.rule != "INCOMPLETE-ANALYSIS"));
+    }
+
+    #[test]
+    fn classify_tanpa_laporan_dan_lokasi_hilang() {
+        let v = classify_findings(None, &[], &SecurityConfig::default(), false, None);
+        assert_eq!(v.len(), 1);
+        assert!(v[0].hard && v[0].source == "gate");
+        let r = report_with(
+            10,
+            "CAUTION",
+            serde_json::json!([{"id": "SC4", "category": "Supply Chain", "severity": "HIGH"}]),
+        );
+        let v = classified(&r);
+        assert_eq!(find(&v, "SC4").file, None);
+        assert_eq!(find(&v, "SC4").line, None);
     }
 }

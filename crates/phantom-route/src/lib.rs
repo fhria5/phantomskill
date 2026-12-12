@@ -13,6 +13,10 @@ pub struct Candidate {
     pub description: String,
     pub tags: Vec<String>,
     pub triggers: Vec<String>,
+    /// Negative triggers (frontmatter + override config): penalti skor
+    /// bila tugas menyebutnya; bukan veto mutlak (spec v0.2.0 §4.1).
+    #[serde(default)]
+    pub negative_triggers: Vec<String>,
     /// Frasa kemampuan dari isi SKILL.md (judul bagian spesifik).
     pub capabilities: Vec<String>,
     pub est_tokens: usize,
@@ -57,10 +61,16 @@ pub struct LayerScores {
     pub trigger: f64,
     pub embedding: Option<f64>,
     pub keyword: f64,
+    /// Penalti negative triggers (<= 0; -0,12/kecocokan unik, cap -0,30).
+    #[serde(default)]
+    pub negative: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RouteOutcome {
+    /// Korelasi route->load (diisi lapisan service, bukan matcher murni).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_id: Option<String>,
     pub status: String, // selected | suggestions | no_match
     pub skills: Vec<ScoredSkill>,
     pub withheld: Vec<serde_json::Value>,
@@ -685,6 +695,44 @@ fn layer_scores(task: &str, task_tokens: &BTreeSet<String>, c: &Candidate) -> La
     }
 }
 
+/// Penalti negative triggers: -0,12 per kecocokan unik, cap total -0,30.
+/// Kecocokan memakai token tugas terperluas (jembatan ID->EN): entri
+/// satu kata cocok bila tokennya ada; entri multi-kata cocok bila frasa
+/// persis ada di tugas ATAU semua tokennya ada di token terperluas
+/// (mis. "invoice billing" vs tugas "faktur"). Bukan veto mutlak.
+pub fn negative_penalty(
+    task: &str,
+    task_tokens: &BTreeSet<String>,
+    negative_triggers: &[String],
+) -> (f64, Vec<String>) {
+    let task_lower = task.to_lowercase();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut matched: Vec<String> = Vec::new();
+    for entry in negative_triggers {
+        let norm = entry
+            .to_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if norm.is_empty() || !seen.insert(norm.clone()) {
+            continue;
+        }
+        let toks = tokenize(&norm);
+        let hit = if toks.is_empty() {
+            task_lower.contains(&norm)
+        } else if toks.len() == 1 {
+            task_tokens.contains(&toks[0])
+        } else {
+            task_lower.contains(&norm) || toks.iter().all(|x| task_tokens.contains(x))
+        };
+        if hit {
+            matched.push(norm);
+        }
+    }
+    let penalty = (-0.12 * matched.len() as f64).max(-0.30);
+    (penalty, matched)
+}
+
 fn profile_bonus(profile: Option<&ProjectProfile>, c: &Candidate) -> (f64, Option<String>) {
     let Some(p) = profile else { return (0.0, None) };
     let hay: BTreeSet<String> = tokenize(&format!(
@@ -733,7 +781,9 @@ pub fn learning_adjustment(
         let age_days = ((now_epoch - ts).max(0) as f64) / 86400.0;
         let decay = 0.5f64.powf(age_days / half_life_days.max(1) as f64);
         let w = match event.as_str() {
-            "selected_accepted" | "suggestion_chosen" | "manual_load" => 0.02,
+            // Atribusi route->load lebih kuat dari load manual (spec §4.2).
+            "selected_accepted" | "suggestion_chosen" => 0.03,
+            "manual_load" => 0.01,
             "suggestion_rejected" | "loaded_not_used" => -0.02,
             _ => 0.0,
         };
@@ -788,6 +838,10 @@ pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) 
             } else {
                 1.0 - (1.0 - 0.90 * layers.trigger) * (1.0 - 0.60 * layers.keyword)
             };
+            // Penalti negative sesudah noisy-OR, sebelum ambang (§4.1).
+            let (negative, negative_matched) =
+                negative_penalty(&task_text, &task_tokens, &c.negative_triggers);
+            score += negative;
             let (bonus, bonus_reason) = profile_bonus(req.profile, c);
             score += bonus;
             score += learning_adjustment(req.learning, &c.id, req.now_epoch, req.half_life_days);
@@ -796,6 +850,9 @@ pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) 
             }
             score = score.clamp(0.0, 1.0);
             let mut reasons = layers.matched.clone();
+            for n in negative_matched.iter().take(3) {
+                reasons.push(format!("dikurangi: negative trigger '{n}'"));
+            }
             if let Some(r) = bonus_reason {
                 reasons.push(r);
             }
@@ -828,6 +885,7 @@ pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) 
                         trigger: layers.trigger,
                         embedding: emb,
                         keyword: layers.keyword,
+                        negative,
                     },
                 },
                 c.tags.clone(),
@@ -857,6 +915,7 @@ pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) 
 
     if candidates.is_empty() || top < cfg.suggestion_threshold {
         return RouteOutcome {
+            route_id: None,
             status: "no_match".into(),
             skills: Vec::new(),
             withheld,
@@ -888,6 +947,7 @@ pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) 
         }
         let total: usize = skills.iter().map(|s| s.est_tokens).sum();
         return RouteOutcome {
+            route_id: None,
             status: "suggestions".into(),
             skills,
             withheld,
@@ -944,6 +1004,7 @@ pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) 
         .into();
     }
     RouteOutcome {
+        route_id: None,
         status: "selected".into(),
         skills: chosen,
         withheld,
@@ -966,17 +1027,23 @@ pub fn search(candidates: &[Candidate], query: &str, limit: usize) -> Vec<Scored
         .iter()
         .map(|c| {
             let layers = layer_scores(query, &tokens, c);
-            let score = (0.65 * layers.trigger + 0.35 * layers.keyword).clamp(0.0, 1.0);
+            let (negative, negative_matched) =
+                negative_penalty(query, &tokens, &c.negative_triggers);
+            let score = (0.65 * layers.trigger + 0.35 * layers.keyword + negative).clamp(0.0, 1.0);
+            let mut reasons = layers.matched.clone();
+            for n in negative_matched.iter().take(3) {
+                reasons.push(format!("dikurangi: negative trigger '{n}'"));
+            }
             ScoredSkill {
                 id: c.id.clone(),
                 name: c.name.clone(),
                 description: c.description.clone(),
                 score,
                 confidence: "medium".into(),
-                reason: if layers.matched.is_empty() {
+                reason: if reasons.is_empty() {
                     "kata kunci cocok".into()
                 } else {
-                    layers.matched.join("; ")
+                    reasons.join("; ")
                 },
                 est_tokens: c.est_tokens,
                 source_repo: c.source_repo.clone(),
@@ -988,6 +1055,7 @@ pub fn search(candidates: &[Candidate], query: &str, limit: usize) -> Vec<Scored
                     trigger: layers.trigger,
                     embedding: None,
                     keyword: layers.keyword,
+                    negative,
                 },
             }
         })
@@ -1123,6 +1191,7 @@ mod tests {
             description: desc.into(),
             tags: derive_tags(name, desc, &[]),
             triggers: derive_triggers(name, desc, &[]),
+            negative_triggers: Vec::new(),
             capabilities: Vec::new(),
             est_tokens: tokens,
             metadata_incomplete: false,
@@ -1236,5 +1305,121 @@ mod tests {
         assert_eq!(p.kind, "web");
         assert!(p.frameworks.contains(&"react".to_string()));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn negative_penalty_phrase_id_en_cap() {
+        // Frasa multi-kata persis.
+        let toks = expand_task_tokens("buat invoice billing untuk pelanggan");
+        let (pen, matched) = negative_penalty(
+            "buat invoice billing untuk pelanggan",
+            &toks,
+            &["invoice billing".into()],
+        );
+        assert_eq!(matched, vec!["invoice billing"]);
+        assert!((pen + 0.12).abs() < 1e-9);
+        // ID->EN: "tabel" memperluas ke spreadsheet; "faktur" ke invoice+billing.
+        let toks = expand_task_tokens("olah tabel faktur");
+        let (pen, matched) = negative_penalty(
+            "olah tabel faktur",
+            &toks,
+            &[
+                "spreadsheet".into(),
+                "invoice billing".into(),
+                "video".into(),
+            ],
+        );
+        assert_eq!(matched.len(), 2);
+        assert!((pen + 0.24).abs() < 1e-9);
+        // Cap -0,30 walau 5 kecocokan unik; duplikat tidak dihitung ulang.
+        let toks = expand_task_tokens("excel csv invoice billing video");
+        let (pen, matched) = negative_penalty(
+            "excel csv invoice billing video",
+            &toks,
+            &[
+                "excel".into(),
+                "Excel".into(),
+                "csv".into(),
+                "invoice".into(),
+                "billing".into(),
+                "video".into(),
+            ],
+        );
+        assert_eq!(matched.len(), 5);
+        assert!((pen + 0.30).abs() < 1e-9);
+        // Sebagian frasa saja tidak cocok.
+        let toks = expand_task_tokens("invoice saja");
+        let (pen, matched) = negative_penalty("invoice saja", &toks, &["invoice billing".into()]);
+        assert!(matched.is_empty() && pen == 0.0);
+    }
+    #[test]
+    fn negative_penalty_route_not_veto_and_search() {
+        let mut pdf = cand(
+            "r/pdf",
+            "pdf",
+            "Create and edit PDF documents, merge and split pdf files",
+            1000,
+        );
+        pdf.negative_triggers = vec!["spreadsheet".into(), "excel".into()];
+        let sheet = cand(
+            "r/spreadsheet",
+            "spreadsheet",
+            "Spreadsheet excel csv tables and formulas",
+            1000,
+        );
+        let cands = vec![pdf, sheet];
+        // Tugas spreadsheet: pdf kena penalti, spreadsheet menang.
+        let out = route(
+            &cands,
+            &RoutingConfig::default(),
+            &req("olah spreadsheet excel csv"),
+        );
+        assert_eq!(
+            out.skills.first().map(|s| s.id.as_str()),
+            Some("r/spreadsheet")
+        );
+        // Bukan veto: trigger pdf sangat kuat + menyebut excel tetap terpilih
+        // (penalti -0,12 tidak menjatuhkan skor kuat di bawah ambang).
+        let out = route(
+            &cands,
+            &RoutingConfig::default(),
+            &req("merge split pdf documents files, lampirannya excel"),
+        );
+        let top = out.skills.first().expect("pdf tetap terpilih");
+        assert_eq!(top.id, "r/pdf");
+        assert!(
+            top.layers.negative < 0.0,
+            "layers.negative={}",
+            top.layers.negative
+        );
+        assert!(top.reason.contains("negative trigger"), "{}", top.reason);
+        // Search menerapkan penalti yang sama.
+        let hits = search(&cands, "pdf spreadsheet excel", 5);
+        let pdf_hit = hits.iter().find(|s| s.id == "r/pdf").unwrap();
+        assert!((pdf_hit.layers.negative + 0.24).abs() < 1e-9);
+        assert!(pdf_hit.reason.contains("negative trigger 'excel'"));
+    }
+    #[test]
+    fn learning_weights_attribution_and_half_life() {
+        let ev = |kind: &str, ts: i64| vec![(kind.to_string(), "r/pdf".to_string(), ts)];
+        assert!(
+            (learning_adjustment(&ev("selected_accepted", 0), "r/pdf", 0, 90) - 0.03).abs() < 1e-9
+        );
+        assert!(
+            (learning_adjustment(&ev("suggestion_chosen", 0), "r/pdf", 0, 90) - 0.03).abs() < 1e-9
+        );
+        assert!((learning_adjustment(&ev("manual_load", 0), "r/pdf", 0, 90) - 0.01).abs() < 1e-9);
+        // Half-life 90 hari: bobot separuh.
+        let adj = learning_adjustment(&ev("selected_accepted", 0), "r/pdf", 90 * 86400, 90);
+        assert!((adj - 0.015).abs() < 1e-9, "{adj}");
+        // Clamp +-0,05 tetap.
+        let many: Vec<(String, String, i64)> = (0..50)
+            .map(|_| ("selected_accepted".into(), "r/pdf".into(), 0))
+            .collect();
+        assert!((learning_adjustment(&many, "r/pdf", 0, 90) - 0.05).abs() < 1e-9);
+        let neg: Vec<(String, String, i64)> = (0..50)
+            .map(|_| ("suggestion_rejected".into(), "r/pdf".into(), 0))
+            .collect();
+        assert!((learning_adjustment(&neg, "r/pdf", 0, 90) + 0.05).abs() < 1e-9);
     }
 }

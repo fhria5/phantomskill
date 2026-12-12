@@ -1,5 +1,5 @@
 //! SQLite store: skema, migrasi, CRUD repos/skills/scan/override/audit.
-use phantom_core::{now_rfc3339, Result, SCHEMA_VERSION};
+use phantom_core::{now_rfc3339, rfc3339_from_epoch, Result, SCHEMA_VERSION};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -60,8 +60,33 @@ pub struct ScanRecord {
     pub findings_json: String,
     pub report_path: Option<String>,
     pub duration_ms: Option<i64>,
+    /// Waktu pindai RFC3339; kosong = diisi saat insert_scan.
+    #[serde(default)]
+    pub scanned_at: String,
     pub verdict: String,
     pub verdict_reasons_json: String,
+}
+
+/// Override manusia belum dicabut (detail untuk inspect PR3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OverrideRecord {
+    pub skill_id: String,
+    pub content_hash: String,
+    pub reason: String,
+    pub created_at: String,
+}
+
+/// Satu peristiwa route untuk atribusi route->load (spec §4.2/§6.2).
+/// Tanpa teks tugas mentah: hanya hash token tugas.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RouteEvent {
+    pub route_id: String,
+    pub created_at: String,
+    /// selected | suggestions | no_match
+    pub status: String,
+    /// (skill_id, score) yang dikembalikan route.
+    pub skills: Vec<(String, f64)>,
+    pub task_token_hashes: Vec<String>,
 }
 
 const SCHEMA: &str = r#"
@@ -108,8 +133,23 @@ CREATE TABLE IF NOT EXISTS project_profiles (
 );
 CREATE TABLE IF NOT EXISTS learning_events (
   id INTEGER PRIMARY KEY, event TEXT NOT NULL, skill_id TEXT, project_kind TEXT,
-  task_keywords TEXT, created_at TEXT NOT NULL
+  task_keywords TEXT, created_at TEXT NOT NULL, route_id TEXT
 );
+CREATE TABLE IF NOT EXISTS skill_negative_triggers (
+  skill_id TEXT NOT NULL,
+  trigger_text TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'frontmatter',
+  PRIMARY KEY (skill_id, trigger_text, source)
+);
+CREATE INDEX IF NOT EXISTS idx_neg_skill ON skill_negative_triggers(skill_id);
+CREATE TABLE IF NOT EXISTS route_events (
+  route_id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  status TEXT NOT NULL,
+  skill_ids_json TEXT NOT NULL,
+  task_token_hashes_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS idx_route_events_created ON route_events(created_at);
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY, action TEXT NOT NULL, detail_json TEXT NOT NULL, created_at TEXT NOT NULL
 );
@@ -121,30 +161,76 @@ impl Store {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        // Backup sebelum migrasi bila DB lama ada dan versi skema berbeda.
+        let existed = path.exists()
+            && std::fs::metadata(path)
+                .map(|m| m.len() > 0)
+                .unwrap_or(false);
         let conn = Connection::open(path)?;
-        conn.execute_batch(
+        let store = Store { conn };
+        store.migrate(path, existed)?;
+        store.conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
         )?;
-        let store = Store { conn };
-        store.migrate(path)?;
         Ok(store)
     }
-    fn migrate(&self, path: &Path) -> Result<()> {
-        let current: Option<String> = self
+    fn migrate(&self, path: &Path, existed: bool) -> Result<()> {
+        let has_tables: bool = self
             .conn
             .query_row(
-                "SELECT value FROM meta WHERE key='schema_version'",
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table'",
                 [],
-                |r| r.get(0),
+                |r| r.get::<_, i64>(0),
             )
-            .optional()
-            .unwrap_or(None);
-        if current.is_none() && path.exists() {
-            // DB baru: meta belum ada, skema dibuat di bawah.
+            .map(|n| n > 0)
+            .unwrap_or(false);
+        let current: Option<i64> = if has_tables {
+            self.conn
+                .query_row(
+                    "SELECT value FROM meta WHERE key='schema_version'",
+                    [],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+                .flatten()
+                .and_then(|v| v.parse::<i64>().ok())
+        } else {
+            None
+        };
+        // Migrasi aditif v1->v2 (spec §6.2): DB lama berversi lebih rendah
+        // (atau tanpa versi tercatat tapi berisi tabel) di-backup dulu ke
+        // phantomskill.db.bak-<versi lama> sebelum DDL pertama. DB berversi
+        // lebih baru tidak di-backup/diturunkan versinya di sini.
+        let needs_migration = has_tables && current.map(|v| v < SCHEMA_VERSION).unwrap_or(true);
+        if existed && needs_migration {
+            let old = current.unwrap_or(0);
+            // Checkpoint WAL agar salinan file konsisten.
+            let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            let mut bak = path.as_os_str().to_os_string();
+            bak.push(format!(".bak-{old}"));
+            std::fs::copy(path, std::path::PathBuf::from(bak))?;
         }
         self.conn.execute_batch(SCHEMA)?;
-        self.set_meta("schema_version", &SCHEMA_VERSION.to_string())?;
+        // Kolom aditif learning_events.route_id untuk DB v1 (cek dulu).
+        let has_route_id: bool = {
+            let mut stmt = self.conn.prepare("PRAGMA table_info(learning_events)")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+            let mut found = false;
+            for row in rows {
+                if row? == "route_id" {
+                    found = true;
+                }
+            }
+            found
+        };
+        if !has_route_id {
+            self.conn
+                .execute_batch("ALTER TABLE learning_events ADD COLUMN route_id TEXT;")?;
+        }
+        if current.map(|v| v <= SCHEMA_VERSION).unwrap_or(true) {
+            self.set_meta("schema_version", &SCHEMA_VERSION.to_string())?;
+        }
         Ok(())
     }
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
@@ -217,6 +303,7 @@ impl Store {
                 params![repo.id],
             )?;
             self.conn.execute("DELETE FROM skill_triggers WHERE skill_id IN (SELECT id FROM skills WHERE repo_id=?1)", params![repo.id])?;
+            self.conn.execute("DELETE FROM skill_negative_triggers WHERE skill_id IN (SELECT id FROM skills WHERE repo_id=?1)", params![repo.id])?;
             self.conn
                 .execute("DELETE FROM skills WHERE repo_id=?1", params![repo.id])?;
             self.conn
@@ -397,7 +484,9 @@ impl Store {
             params![r.skill_id, r.content_hash, r.scanner_version, r.gate_version, r.risk_score,
                     r.severity, r.recommendation, r.max_issue_severity, r.analysis_completeness,
                     r.osv_mode, r.baseline_id, r.baseline_hash, r.phantom_findings_json,
-                    r.findings_json, r.report_path, r.duration_ms, now_rfc3339(), r.verdict,
+                    r.findings_json, r.report_path, r.duration_ms,
+                    if r.scanned_at.is_empty() { now_rfc3339() } else { r.scanned_at.clone() },
+                    r.verdict,
                     r.verdict_reasons_json])?;
         Ok(())
     }
@@ -433,6 +522,44 @@ impl Store {
             params![skill_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
     }
 
+    /// Rekaman pindai terakhir penuh (semua kolom) untuk inspect (PR3).
+    pub fn latest_scan_record(&self, skill_id: &str) -> Result<Option<ScanRecord>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT skill_id,content_hash,scanner_version,gate_version,risk_score,severity,
+               recommendation,max_issue_severity,analysis_completeness,osv_mode,baseline_id,
+               baseline_hash,phantom_findings_json,findings_json,report_path,duration_ms,
+               scanned_at,verdict,verdict_reasons_json
+             FROM scan_reports WHERE skill_id=?1 ORDER BY id DESC LIMIT 1",
+                params![skill_id],
+                |r| {
+                    Ok(ScanRecord {
+                        skill_id: r.get(0)?,
+                        content_hash: r.get(1)?,
+                        scanner_version: r.get(2)?,
+                        gate_version: r.get(3)?,
+                        risk_score: r.get(4)?,
+                        severity: r.get(5)?,
+                        recommendation: r.get(6)?,
+                        max_issue_severity: r.get(7)?,
+                        analysis_completeness: r.get(8)?,
+                        osv_mode: r.get(9)?,
+                        baseline_id: r.get(10)?,
+                        baseline_hash: r.get(11)?,
+                        phantom_findings_json: r.get(12)?,
+                        findings_json: r.get(13)?,
+                        report_path: r.get(14)?,
+                        duration_ms: r.get(15)?,
+                        scanned_at: r.get(16)?,
+                        verdict: r.get(17)?,
+                        verdict_reasons_json: r.get(18)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
     pub fn add_override(&self, skill_id: &str, content_hash: &str, reason: &str) -> Result<()> {
         if reason.trim().is_empty() {
             return Err("alasan override wajib diisi".into());
@@ -456,6 +583,27 @@ impl Store {
             )?;
         }
         Ok(n > 0)
+    }
+    /// Override belum dicabut terakhir untuk skill (hash apa pun) untuk
+    /// inspect: pemanggil membandingkan content_hash-nya dengan hash
+    /// skill saat ini untuk tahu aktif vs kedaluwarsa.
+    pub fn latest_override(&self, skill_id: &str) -> Result<Option<OverrideRecord>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT skill_id,content_hash,reason,created_at FROM overrides
+                 WHERE skill_id=?1 AND revoked_at IS NULL ORDER BY id DESC LIMIT 1",
+                params![skill_id],
+                |r| {
+                    Ok(OverrideRecord {
+                        skill_id: r.get(0)?,
+                        content_hash: r.get(1)?,
+                        reason: r.get(2)?,
+                        created_at: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
     }
     pub fn active_override(&self, skill_id: &str, content_hash: &str) -> Result<bool> {
         let n: i64 = self.conn.query_row(
@@ -511,6 +659,73 @@ impl Store {
         for row in rows {
             let (id, c) = row?;
             out.entry(id).or_default().push(c);
+        }
+        Ok(out)
+    }
+    /// Ganti negative triggers satu skill untuk satu sumber
+    /// ('frontmatter' | 'config'); sumber lain tidak disentuh.
+    /// Entri dinormalisasi lowercase/spasi tunggal, maks 16, maks 40 char.
+    pub fn set_skill_negative_triggers(
+        &self,
+        skill_id: &str,
+        triggers: &[String],
+        source: &str,
+    ) -> Result<()> {
+        if source != "frontmatter" && source != "config" {
+            return Err(format!("source negative trigger tidak dikenal: {source}").into());
+        }
+        self.conn.execute(
+            "DELETE FROM skill_negative_triggers WHERE skill_id=?1 AND source=?2",
+            params![skill_id, source],
+        )?;
+        let mut seen: std::collections::BTreeSet<String> = Default::default();
+        for entry in triggers {
+            let norm = entry
+                .to_lowercase()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if norm.is_empty() || norm.chars().count() > 40 || !seen.insert(norm.clone()) {
+                continue;
+            }
+            if seen.len() > 16 {
+                break;
+            }
+            self.conn.execute(
+                "INSERT OR IGNORE INTO skill_negative_triggers(skill_id,trigger_text,source)
+                 VALUES(?1,?2,?3)",
+                params![skill_id, norm, source],
+            )?;
+        }
+        Ok(())
+    }
+    /// (trigger_text, source) satu skill, terurut.
+    pub fn skill_negative_triggers(&self, skill_id: &str) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT trigger_text,source FROM skill_negative_triggers
+             WHERE skill_id=?1 ORDER BY trigger_text,source",
+        )?;
+        let rows = stmt.query_map(params![skill_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+    /// Semua negative triggers per skill (dedup antar-sumber) untuk routing.
+    pub fn all_skill_negative_triggers(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT skill_id,trigger_text FROM skill_negative_triggers
+             ORDER BY skill_id,trigger_text",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for row in rows {
+            let (id, trig) = row?;
+            let v = out.entry(id).or_default();
+            if !v.contains(&trig) {
+                v.push(trig);
+            }
         }
         Ok(out)
     }
@@ -740,13 +955,98 @@ impl Store {
         skill_id: &str,
         project_kind: &str,
         task_keywords: &str,
+        route_id: Option<&str>,
     ) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO learning_events(event,skill_id,project_kind,task_keywords,created_at)
-             VALUES(?1,?2,?3,?4,?5)",
-            params![event, skill_id, project_kind, task_keywords, now_rfc3339()],
+            "INSERT INTO learning_events(event,skill_id,project_kind,task_keywords,created_at,route_id)
+             VALUES(?1,?2,?3,?4,?5,?6)",
+            params![event, skill_id, project_kind, task_keywords, now_rfc3339(), route_id],
         )?;
         Ok(())
+    }
+    /// Hitungan peristiwa learning per jenis event (learning show).
+    pub fn learning_event_counts(&self) -> Result<std::collections::BTreeMap<String, i64>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT event,COUNT(*) FROM learning_events GROUP BY event ORDER BY event")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+    pub fn record_route_event(&self, ev: &RouteEvent) -> Result<()> {
+        let skills_json = serde_json::to_string(
+            &ev.skills
+                .iter()
+                .map(|(id, score)| serde_json::json!({"id": id, "score": score}))
+                .collect::<Vec<_>>(),
+        )?;
+        self.conn.execute(
+            "INSERT INTO route_events(route_id,created_at,status,skill_ids_json,task_token_hashes_json)
+             VALUES(?1,?2,?3,?4,?5)
+             ON CONFLICT(route_id) DO UPDATE SET created_at=?2,status=?3,
+               skill_ids_json=?4,task_token_hashes_json=?5",
+            params![
+                ev.route_id,
+                ev.created_at,
+                ev.status,
+                skills_json,
+                serde_json::to_string(&ev.task_token_hashes)?
+            ],
+        )?;
+        Ok(())
+    }
+    pub fn get_route_event(&self, route_id: &str) -> Result<Option<RouteEvent>> {
+        let row: Option<(String, String, String, String)> = self
+            .conn
+            .query_row(
+                "SELECT created_at,status,skill_ids_json,task_token_hashes_json
+                 FROM route_events WHERE route_id=?1",
+                params![route_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        Ok(row.map(|(created_at, status, skills_json, hashes_json)| {
+            let skills = serde_json::from_str::<Vec<serde_json::Value>>(&skills_json)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|v| {
+                    Some((
+                        v.get("id")?.as_str()?.to_string(),
+                        v.get("score").and_then(|s| s.as_f64()).unwrap_or(0.0),
+                    ))
+                })
+                .collect();
+            RouteEvent {
+                route_id: route_id.to_string(),
+                created_at,
+                status,
+                skills,
+                task_token_hashes: serde_json::from_str(&hashes_json).unwrap_or_default(),
+            }
+        }))
+    }
+    /// Retensi route_events: hapus >180 hari, lalu sisakan 10.000 terbaru.
+    /// Mengembalikan jumlah baris terhapus.
+    pub fn prune_route_events(&self, now_epoch: i64) -> Result<usize> {
+        let cutoff = rfc3339_from_epoch(now_epoch - 180 * 86400);
+        let mut n = self.conn.execute(
+            "DELETE FROM route_events WHERE created_at < ?1",
+            params![cutoff],
+        )?;
+        n += self.conn.execute(
+            "DELETE FROM route_events WHERE route_id IN (
+               SELECT route_id FROM route_events
+               ORDER BY created_at DESC, route_id DESC LIMIT -1 OFFSET 10000)",
+            [],
+        )?;
+        Ok(n)
+    }
+    pub fn route_event_count(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM route_events", [], |r| r.get(0))?)
+    }
+    pub fn clear_route_events(&self) -> Result<usize> {
+        Ok(self.conn.execute("DELETE FROM route_events", [])?)
     }
     /// (event, skill_id, epoch_detik) untuk penyesuaian skor.
     pub fn learning_events(&self) -> Result<Vec<(String, String, i64)>> {
@@ -767,8 +1067,12 @@ impl Store {
         }
         Ok(out)
     }
+    /// Hapus riwayat learning DAN route_events (learning clear/off, §4.2).
+    /// Mengembalikan jumlah peristiwa learning terhapus.
     pub fn clear_learning(&self) -> Result<usize> {
-        Ok(self.conn.execute("DELETE FROM learning_events", [])?)
+        let n = self.conn.execute("DELETE FROM learning_events", [])?;
+        self.conn.execute("DELETE FROM route_events", [])?;
+        Ok(n)
     }
 }
 
@@ -862,6 +1166,209 @@ mod tests {
         assert!(store
             .add_override("acme-skills/demo", "hash2", "  ")
             .is_err());
+        std::fs::remove_file(&path).ok();
+    }
+
+    fn tmp_db(tag: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        std::env::temp_dir().join(format!(
+            "phantom-store-{}-{}-{}.db",
+            tag,
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ))
+    }
+    #[test]
+    fn migrate_v1_to_v2_with_backup() {
+        let path = tmp_db("v1");
+        let _ = std::fs::remove_file(&path);
+        // DB v1 minimal: meta versi 1 + learning_events tanpa route_id.
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+                 INSERT INTO meta VALUES('schema_version','1');
+                 CREATE TABLE learning_events (
+                   id INTEGER PRIMARY KEY, event TEXT NOT NULL, skill_id TEXT,
+                   project_kind TEXT, task_keywords TEXT, created_at TEXT NOT NULL);
+                 INSERT INTO learning_events(event,skill_id,created_at)
+                   VALUES('manual_load','r/pdf','2026-01-01T00:00:00Z');",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        // Backup versi lama ada, versi naik, data lama utuh.
+        let bak = std::path::PathBuf::from(format!("{}.bak-1", path.display()));
+        assert!(bak.exists(), "backup .bak-1 wajib ada");
+        assert_eq!(
+            store.get_meta("schema_version").unwrap().as_deref(),
+            Some("2")
+        );
+        assert_eq!(store.learning_events().unwrap().len(), 1);
+        // Kolom route_id + tabel baru bisa dipakai.
+        store
+            .record_learning("selected_accepted", "r/pdf", "", "", Some("abc"))
+            .unwrap();
+        store
+            .set_skill_negative_triggers("r/pdf", &["Excel".into()], "frontmatter")
+            .unwrap();
+        assert_eq!(
+            store.all_skill_negative_triggers().unwrap()["r/pdf"],
+            vec!["excel"]
+        );
+        drop(store);
+        // Buka ulang v2: tidak ada backup .bak-2.
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.get_meta("schema_version").unwrap().as_deref(),
+            Some("2")
+        );
+        assert!(!std::path::PathBuf::from(format!("{}.bak-2", path.display())).exists());
+        drop(store);
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(&bak).ok();
+    }
+    #[test]
+    fn negative_triggers_crud_by_source() {
+        let path = tmp_db("neg");
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).unwrap();
+        store
+            .set_skill_negative_triggers(
+                "r/pdf",
+                &["Spreadsheet".into(), "excel".into(), "excel".into()],
+                "frontmatter",
+            )
+            .unwrap();
+        store
+            .set_skill_negative_triggers("r/pdf", &["invoice".into()], "config")
+            .unwrap();
+        assert_eq!(
+            store.skill_negative_triggers("r/pdf").unwrap(),
+            vec![
+                ("excel".to_string(), "frontmatter".to_string()),
+                ("invoice".to_string(), "config".to_string()),
+                ("spreadsheet".to_string(), "frontmatter".to_string()),
+            ]
+        );
+        // Ganti frontmatter tidak menyentuh config; dedup antar-sumber di all_.
+        store
+            .set_skill_negative_triggers("r/pdf", &["invoice".into()], "frontmatter")
+            .unwrap();
+        assert_eq!(
+            store.all_skill_negative_triggers().unwrap()["r/pdf"],
+            vec!["invoice"]
+        );
+        assert!(store
+            .set_skill_negative_triggers("r/pdf", &[], "aneh")
+            .is_err());
+        std::fs::remove_file(&path).ok();
+    }
+    #[test]
+    fn route_events_record_get_prune_and_clear() {
+        let path = tmp_db("route");
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).unwrap();
+        let now = 1_800_000_000i64;
+        let ev = |id: &str, epoch: i64| RouteEvent {
+            route_id: id.into(),
+            created_at: rfc3339_from_epoch(epoch),
+            status: "selected".into(),
+            skills: vec![("r/pdf".into(), 0.91)],
+            task_token_hashes: vec!["deadbeef".into()],
+        };
+        store.record_route_event(&ev("aaa", now)).unwrap();
+        let got = store.get_route_event("aaa").unwrap().unwrap();
+        assert_eq!(got.skills, vec![("r/pdf".to_string(), 0.91)]);
+        assert_eq!(got.task_token_hashes, vec!["deadbeef"]);
+        assert!(store.get_route_event("tidak-ada").unwrap().is_none());
+        // Prune >180 hari.
+        store
+            .record_route_event(&ev("lama", now - 181 * 86400))
+            .unwrap();
+        store
+            .record_route_event(&ev("batas", now - 179 * 86400))
+            .unwrap();
+        assert_eq!(store.prune_route_events(now).unwrap(), 1);
+        assert_eq!(store.route_event_count().unwrap(), 2);
+        // Learning counts + clear menghapus keduanya.
+        store
+            .record_learning("manual_load", "r/pdf", "", "", None)
+            .unwrap();
+        store
+            .record_learning("selected_accepted", "r/pdf", "", "", Some("aaa"))
+            .unwrap();
+        let counts = store.learning_event_counts().unwrap();
+        assert_eq!(counts["manual_load"], 1);
+        assert_eq!(counts["selected_accepted"], 1);
+        assert_eq!(store.clear_learning().unwrap(), 2);
+        assert_eq!(store.route_event_count().unwrap(), 0);
+        std::fs::remove_file(&path).ok();
+    }
+    #[test]
+    fn route_events_prune_over_10000_rows() {
+        let path = tmp_db("prune10k");
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).unwrap();
+        let now = 1_800_000_000i64;
+        for i in 0..10_005i64 {
+            store
+                .record_route_event(&RouteEvent {
+                    route_id: format!("{i:032x}"),
+                    created_at: rfc3339_from_epoch(now - 10_005 + i),
+                    status: "no_match".into(),
+                    skills: vec![],
+                    task_token_hashes: vec![],
+                })
+                .unwrap();
+        }
+        assert_eq!(store.prune_route_events(now).unwrap(), 5);
+        assert_eq!(store.route_event_count().unwrap(), 10_000);
+        // Yang tersisa yang terbaru.
+        assert!(store
+            .get_route_event(&format!("{:032x}", 10_004))
+            .unwrap()
+            .is_some());
+        assert!(store
+            .get_route_event(&format!("{:032x}", 0))
+            .unwrap()
+            .is_none());
+        std::fs::remove_file(&path).ok();
+    }
+    #[test]
+    fn latest_scan_record_full() {
+        let path = tmp_db("scanrec");
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).unwrap();
+        assert!(store.latest_scan_record("r/pdf").unwrap().is_none());
+        let rec = ScanRecord {
+            skill_id: "r/pdf".into(),
+            content_hash: "h1".into(),
+            scanner_version: "2.13.9".into(),
+            gate_version: "gate-1.1.1".into(),
+            risk_score: Some(5),
+            severity: Some("LOW".into()),
+            recommendation: Some("SAFE".into()),
+            max_issue_severity: None,
+            analysis_completeness: Some("complete".into()),
+            osv_mode: "offline".into(),
+            baseline_id: None,
+            baseline_hash: None,
+            phantom_findings_json: "[]".into(),
+            findings_json: "[{\"rule_id\":\"X\"}]".into(),
+            report_path: Some("/tmp/r.json".into()),
+            duration_ms: Some(123),
+            scanned_at: "2026-12-13T00:00:00Z".into(),
+            verdict: "pass".into(),
+            verdict_reasons_json: "[]".into(),
+        };
+        store.insert_scan(&rec).unwrap();
+        let got = store.latest_scan_record("r/pdf").unwrap().unwrap();
+        assert_eq!(got.verdict, "pass");
+        assert_eq!(got.risk_score, Some(5));
+        assert_eq!(got.scanned_at, "2026-12-13T00:00:00Z");
+        assert_eq!(got.findings_json, rec.findings_json);
         std::fs::remove_file(&path).ok();
     }
 }

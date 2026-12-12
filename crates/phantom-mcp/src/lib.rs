@@ -42,6 +42,10 @@ struct RouteParams {
 struct LoadParams {
     /// 1-3 skill ids from phantom_route/search.
     skill_ids: Vec<String>,
+    /// Optional route_id from phantom_route (local feedback attribution).
+    #[serde(default)]
+    #[schemars(extend("type" = "string"))]
+    route_id: Option<String>,
     /// Token budget (default 6000).
     #[serde(default)]
     #[schemars(extend("type" = "integer"))]
@@ -84,7 +88,7 @@ impl PhantomServer {
     }
 
     #[tool(
-        description = "Route a task to best approved skills (metadata only). Call first, then phantom_load chosen ids."
+        description = "Route a task to best approved skills (metadata only). Returns route_id; call first, then phantom_load chosen ids with that route_id."
     )]
     async fn phantom_route(
         &self,
@@ -137,7 +141,7 @@ impl PhantomServer {
     }
 
     #[tool(
-        description = "Load full content of 1-3 skills chosen via phantom_route, within token budget."
+        description = "Load full content of 1-3 skills chosen via phantom_route, within token budget. Pass route_id from phantom_route when available."
     )]
     async fn phantom_load(
         &self,
@@ -148,7 +152,11 @@ impl PhantomServer {
         }
         let svc = Arc::clone(&self.service);
         let out = tokio::task::spawn_blocking(move || {
-            svc.load(&p.skill_ids, p.token_budget.map(|v| v as usize))
+            svc.load(
+                &p.skill_ids,
+                p.token_budget.map(|v| v as usize),
+                p.route_id.as_deref(),
+            )
         })
         .await;
         match out {
@@ -256,7 +264,7 @@ impl ServerHandler for PhantomServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("phantomskill", env!("CARGO_PKG_VERSION")))
-            .with_instructions("Call phantom_route first with the task, then phantom_load the chosen skill ids. Only security-approved skills are returned.")
+            .with_instructions("Call phantom_route first with the task, then phantom_load the chosen skill ids with the returned route_id. Only security-approved skills are returned.")
     }
 
     fn list_tools(

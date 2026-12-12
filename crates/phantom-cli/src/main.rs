@@ -19,7 +19,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+mod baseline_sync;
 mod init_download;
+mod inspect;
 mod progress;
 
 use progress::{resolve_mode, Progress, ProgressChoice};
@@ -114,6 +116,9 @@ enum Command {
     },
     /// Detail satu skill
     Show { skill_id: String },
+    /// Tampilan keputusan: temuan keras/non-keras + cuplikan + panduan
+    /// (exit 0 lolos, 2 karantina, 1 tidak ditemukan)
+    Inspect { skill_id: String },
     /// Pindai satu folder skill (atau pindai ulang skill terindeks)
     Scan { target: String },
     /// Evaluasi laporan SkillSpector JSON terhadap kebijakan gerbang (tanpa memindai)
@@ -252,6 +257,23 @@ enum BaselineAction {
         reason: String,
     },
     List,
+    /// Pasang baseline kurasi resmi dari paket baselines rilis
+    /// (tidak menimpa baseline pengguna / override lokal)
+    Sync {
+        /// Pin tag rilis (default: versi binary)
+        #[arg(long)]
+        release_tag: Option<String>,
+        /// Folder paket baselines lokal (offline/uji)
+        #[arg(long)]
+        from_dir: Option<PathBuf>,
+        /// Timpa baseline asal curated yang sudah terpasang
+        /// (baseline pengguna tidak pernah ditimpa)
+        #[arg(long)]
+        force_curated: bool,
+        /// Langsung sync repo terkait sesudah pemasangan
+        #[arg(long)]
+        rescan: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -391,6 +413,7 @@ fn quarantine_error_result(
         findings_json: "[]".into(),
         report_path: None,
         duration_ms: Some(0),
+        scanned_at: now_rfc3339(),
         verdict: "error".into(),
         verdict_reasons_json: serde_json::to_string(&verdict.reasons).unwrap(),
     };
@@ -562,6 +585,7 @@ fn run_scan_job(
             None
         },
         duration_ms: Some(duration_ms as i64),
+        scanned_at: now_rfc3339(),
         verdict: match verdict.kind {
             VerdictKind::Pass => "pass",
             VerdictKind::Quarantine => "quarantine",
@@ -816,6 +840,8 @@ fn sync_repo(
         )?;
         ctx.store
             .set_skill_capabilities(skill_id, &meta.capabilities)?;
+        ctx.store
+            .set_skill_negative_triggers(skill_id, &meta.negative_triggers, "frontmatter")?;
     }
     let removed = ctx.store.mark_removed_upstream(repo.id, &seen_ids)?;
     ctx.store.mark_repo_synced(&repo.slug, &commit, "ok")?;
@@ -1230,6 +1256,10 @@ fn run(cli: Cli) -> Result<i32> {
             }
             Ok(0)
         }
+        Command::Inspect { skill_id } => {
+            let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
+            inspect::run_inspect(&ctx, &skill_id, json)
+        }
         Command::Scan { target } => {
             let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
             let path = PathBuf::from(&target);
@@ -1462,6 +1492,7 @@ fn run(cli: Cli) -> Result<i32> {
                         "skill_id": skill_id, "content_hash": skill.content_hash,
                         "commit": skill.commit, "reason": reason,
                         "reviewed_at": now_rfc3339(), "baseline_hash": baseline_hash(&content),
+                        "origin": "user",
                     });
                     std::fs::write(dir.join("meta.json"), meta.to_string())?;
                     ctx.store.audit("baseline_add", &meta)?;
@@ -1474,19 +1505,29 @@ fn run(cli: Cli) -> Result<i32> {
                     if let Ok(entries) = std::fs::read_dir(ctx.layout.baselines()) {
                         for e in entries.flatten() {
                             if let Ok(t) = std::fs::read_to_string(e.path().join("meta.json")) {
-                                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
+                                if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&t) {
+                                    if v.get("origin").is_none() {
+                                        v["origin"] = serde_json::json!("user");
+                                    }
                                     items.push(v);
                                 }
                             }
                         }
                     }
+                    items.sort_by(|a, b| {
+                        a["skill_id"]
+                            .as_str()
+                            .unwrap_or("")
+                            .cmp(b["skill_id"].as_str().unwrap_or(""))
+                    });
                     if json {
                         print_json(&items);
                     } else {
                         for i in &items {
                             println!(
-                                "{} commit={} ditinjau={} alasan={}",
+                                "{} origin={} commit={} ditinjau={} alasan={}",
                                 i["skill_id"].as_str().unwrap_or(""),
+                                i["origin"].as_str().unwrap_or("user"),
                                 i["commit"].as_str().unwrap_or(""),
                                 i["reviewed_at"].as_str().unwrap_or(""),
                                 i["reason"].as_str().unwrap_or("")
@@ -1498,6 +1539,21 @@ fn run(cli: Cli) -> Result<i32> {
                     }
                     Ok(0)
                 }
+                BaselineAction::Sync {
+                    release_tag,
+                    from_dir,
+                    force_curated,
+                    rescan,
+                } => baseline_sync::run_baseline_sync(
+                    &ctx,
+                    &baseline_sync::BaselineSyncOpts {
+                        release_tag,
+                        from_dir,
+                        force_curated,
+                        rescan,
+                    },
+                    json,
+                ),
             }
         }
         Command::Config { action } => {
@@ -1629,6 +1685,9 @@ fn run(cli: Cli) -> Result<i32> {
                     "Status: {} (embedding: {}, budget {} token)",
                     out.status, out.embedding, out.token_budget
                 );
+                if let Some(rid) = &out.route_id {
+                    println!("route_id: {rid}");
+                }
                 for s in &out.skills {
                     println!(
                         "  {}  skor {:.2} [{}] ~{} token — {}",
@@ -1730,17 +1789,24 @@ fn run(cli: Cli) -> Result<i32> {
             match action {
                 LearningAction::Show => {
                     let events = store.learning_events()?;
+                    let counts = store.learning_event_counts()?;
+                    let route_events = store.route_event_count()?;
                     let on = store.get_meta("learning_enabled")?.as_deref() != Some("off");
                     if json {
-                        print_json(&serde_json::json!({"enabled": on,
+                        print_json(&serde_json::json!({"enabled": on, "counts": counts,
+                            "route_events": route_events,
                             "events": events.iter().map(|(e, s, ts)| serde_json::json!(
-                                {"event": e, "skill_id": s, "epoch": ts})).collect::<Vec<_>>()}));
+                                {"event": e, "skill_id": s, "epoch": ts})).collect::<Vec<_>>() }));
                     } else {
                         println!(
-                            "Learning lokal: {} ({} peristiwa)",
+                            "Learning lokal: {} ({} peristiwa, {} route_events)",
                             if on { "aktif" } else { "mati" },
-                            events.len()
+                            events.len(),
+                            route_events
                         );
+                        for (kind, n) in &counts {
+                            println!("  {kind}: {n}");
+                        }
                         for (e, s, _) in &events {
                             println!("  {e} {s}");
                         }
@@ -1749,13 +1815,13 @@ fn run(cli: Cli) -> Result<i32> {
                 }
                 LearningAction::Clear => {
                     let n = store.clear_learning()?;
-                    println!("{n} peristiwa learning dihapus.");
+                    println!("{n} peristiwa learning dan route_events dihapus.");
                     Ok(0)
                 }
                 LearningAction::Off => {
                     store.set_meta("learning_enabled", "off")?;
                     store.clear_learning()?;
-                    println!("Learning lokal dimatikan dan riwayat dihapus.");
+                    println!("Learning lokal dimatikan; riwayat dan route_events dihapus.");
                     Ok(0)
                 }
                 LearningAction::On => {

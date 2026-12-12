@@ -20,6 +20,8 @@ pub struct SkillMeta {
     pub symlink_escape: bool,
     pub tags: Vec<String>,
     pub triggers: Vec<String>,
+    /// Negative triggers/exclude keywords frontmatter (maks 16, lowercase).
+    pub negative_triggers: Vec<String>,
     /// Frasa kemampuan dari judul/bagian isi SKILL.md (indeks routing).
     pub capabilities: Vec<String>,
     pub frontmatter: BTreeMap<String, String>,
@@ -110,6 +112,39 @@ fn split_list(v: &str) -> Vec<String> {
         .collect()
 }
 
+/// Negative triggers dari peta frontmatter: `negative_triggers` +
+/// `exclude_keywords`, daftar koma/`[..]`/baris `- item`, lowercase,
+/// dedup, maks 16 entri, entri >40 char dibuang (bukan dipotong).
+pub fn negative_from_frontmatter(fm: &BTreeMap<String, String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for k in ["negative_triggers", "exclude_keywords"] {
+        if let Some(v) = fm.get(k) {
+            for entry in split_list(v) {
+                let norm = entry
+                    .to_lowercase()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !norm.is_empty()
+                    && norm.chars().count() <= 40
+                    && !out.contains(&norm)
+                    && out.len() < 16
+                {
+                    out.push(norm);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Negative triggers langsung dari teks SKILL.md (backfill instalasi lama
+/// tanpa pindai ulang; isi tidak berubah, hash tidak tersentuh).
+pub fn parse_negative_triggers(skill_md_text: &str) -> Vec<String> {
+    let (fm, _) = parse_frontmatter(skill_md_text);
+    negative_from_frontmatter(&fm)
+}
+
 pub fn parse_skill(repo_root: &Path, skill_dir: &Path) -> Result<SkillMeta> {
     let skill_md = skill_dir.join("SKILL.md");
     let md_size = fs::metadata(&skill_md).map(|m| m.len()).unwrap_or(0);
@@ -152,6 +187,7 @@ pub fn parse_skill(repo_root: &Path, skill_dir: &Path) -> Result<SkillMeta> {
     if let Some(v) = fm.get("triggers") {
         triggers.extend(split_list(v));
     }
+    let negative_triggers = negative_from_frontmatter(&fm);
     let files = walk_files(skill_dir);
     let has_scripts = files.iter().any(|(rel, _)| {
         let s = rel.to_string_lossy().to_lowercase();
@@ -193,6 +229,7 @@ pub fn parse_skill(repo_root: &Path, skill_dir: &Path) -> Result<SkillMeta> {
         symlink_escape,
         tags,
         triggers,
+        negative_triggers,
         capabilities: extract_capabilities(body),
         frontmatter: fm,
     })
@@ -359,5 +396,35 @@ mod tests {
         assert!(meta.metadata_incomplete);
         assert!(!meta.description.is_empty());
         fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn parse_negative_triggers_frontmatter() {
+        let (base, skill) = tmp_skill(
+            "---\nname: pdf\ndescription: PDF docs.\nnegative_triggers: [Spreadsheet, excel, csv]\nexclude_keywords: invoice, billing\n---\n# PDF\nIsi cukup panjang untuk metadata.\n",
+        );
+        let meta = parse_skill(&base, &skill).unwrap();
+        assert_eq!(
+            meta.negative_triggers,
+            vec!["spreadsheet", "excel", "csv", "invoice", "billing"]
+        );
+        fs::remove_dir_all(&base).ok();
+        // Daftar baris "- item", dedup, cap 16, entri >40 char dibuang.
+        let mut fm =
+            String::from("---\nname: x\ndescription: y cukup panjang.\nnegative_triggers:\n");
+        for i in 0..20 {
+            fm.push_str(&format!("  - Item{i}\n"));
+        }
+        fm.push_str(&format!(
+            "  - {}\n  - item0\n---\n# X\nIsi.\n",
+            "z".repeat(41)
+        ));
+        let (base, skill) = tmp_skill(&fm);
+        let meta = parse_skill(&base, &skill).unwrap();
+        assert_eq!(meta.negative_triggers.len(), 16);
+        assert_eq!(meta.negative_triggers[0], "item0");
+        fs::remove_dir_all(&base).ok();
+        // Tanpa deklarasi = kosong (perilaku lama).
+        assert!(parse_negative_triggers("# Tanpa frontmatter\n").is_empty());
     }
 }

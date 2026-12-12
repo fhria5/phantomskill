@@ -147,11 +147,18 @@ do not claim it.
 
 Curated baselines for the starter repositories ship in the release
 (`phantomskill-baselines-<version>.tar.gz`); `init` stores them verified
-under `baselines/curated/` in the data dir. Installing them per skill
-is still `phantomskill baseline add <skill_id> <file.yaml> --reason
-"..."` followed by `phantomskill sync` (bulk `baseline sync` is
-planned). Baselines only suppress reviewed non-hard findings; they can
-never suppress hard rules.
+under `baselines/curated/` in the data dir. Install them in bulk with
+`phantomskill baseline sync` (downloads the baselines package for your
+binary's release, SHA-256-verified; `--from-dir <path>` works offline,
+`--rescan` rescans affected repositories right away). It only installs
+entries whose `content_hash` still matches your indexed skills, never
+overwrites a baseline you added yourself, and never touches overrides.
+Per-skill `phantomskill baseline add <skill_id> <file.yaml> --reason
+"..."` remains available. Baselines only suppress reviewed non-hard
+findings; they can never suppress hard rules. To see why a skill is
+quarantined — hard vs non-hard findings with source snippets and a
+deterministic next-step hint — run `phantomskill inspect <skill_id>`
+(exit 0 approved, 2 quarantined, 1 not found; `--json` for scripts).
 
 ## Connect your agent (MCP)
 
@@ -187,6 +194,8 @@ phantomskill repo add <github-url>      # add a skill repository
 phantomskill sync                       # fetch, scan, quarantine or approve
 phantomskill list                       # indexed skills and their status
 phantomskill quarantine list            # held skills and why
+phantomskill inspect <skill_id>         # hard/non-hard findings, snippets, guidance
+phantomskill baseline sync              # install curated baselines (hash-checked)
 phantomskill override <skill_id> --reason "..."   # human override, audit-logged
 phantomskill index                      # rebuild routing index
 phantomskill route "<task>"             # test routing from the terminal

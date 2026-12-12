@@ -985,6 +985,10 @@ Scope: §3, §4, §6.2 (skema v2), `classify_findings`, modul
 `phantom-cli::{inspect,baseline_sync}`.
 Dependensi: PR1 (paket baselines) untuk `baseline sync` jalur rilis;
 jalur `--from-dir` bisa diuji tanpa PR1.
+**Status: terimplementasi** (laporan `docs/PR3-V0.2.0-REPORT.md`);
+evaluasi routing identik sebelum/sesudah (Fase 3 85,1%, held-out
+60,7%, karantina 0 bocor); jalur unduh rilis `baseline sync` baru
+terbukti live sesudah rilis v0.2.0 diterbitkan.
 
 Tes wajib:
 - Unit: klasifikasi hard/non-hard untuk tiap pemicu gerbang

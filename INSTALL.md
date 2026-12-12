@@ -122,14 +122,19 @@ error. Report how many skills were approved and how many quarantined
 
 Without baselines, expect roughly half the starter skills quarantined
 (17 approved / 18 quarantined measured on v0.1.0); the 23.5% figure in
-the README is after baselines. `init` already downloaded the curated
-baselines package and stored it verified under `baselines/curated/` in
-the data directory. Optionally, with the user's approval, install them
-per skill, e.g.
-`phantomskill baseline add anthropics-skills/frontend-design <data-dir>/baselines/curated/anthropics-skills/frontend-design.yaml --reason "curated starter baseline"`,
-then run `phantomskill sync` again (a few minutes; only changed skills
-rescan). This approves a few more reviewed starter skills. (Bulk
-`baseline sync` is planned, not yet available — do not invent it.)
+the README is after baselines. Optionally, with the user's approval,
+install the curated baselines in bulk:
+`phantomskill baseline sync --rescan`. This downloads the baselines
+package matching the binary's release (SHA-256-verified before
+extraction; `--from-dir <data-dir>/baselines/curated` reuses the copy
+`init` already verified, offline), installs only entries whose
+`content_hash` still matches the indexed skills, never overwrites
+baselines the user added, and never touches overrides. It prints what
+was installed, kept, skipped (hash mismatch), and rejected, then
+rescans the affected repositories (a few minutes; only changed skills
+rescan). This approves a few more reviewed starter skills. For why any
+skill is quarantined, `phantomskill inspect <skill_id>` shows hard vs
+non-hard findings with snippets and a next-step hint.
 
 ### 6. Register the MCP server
 

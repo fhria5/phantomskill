@@ -4,10 +4,11 @@
 use phantom_core::{estimate_tokens, hash_dir, sha256_hex, walk_files, Config, Layout, Result};
 use phantom_embed::{model_hash, model_present, Embedder, MODEL_NAME};
 use phantom_route::{
-    derive_tags, derive_triggers, detect_profile, embedding_task_text, route as route_match,
-    search as search_match, Candidate, ProjectProfile, RouteOutcome, RouteRequest, ScoredSkill,
+    derive_tags, derive_triggers, detect_profile, embedding_task_text, expand_task_tokens,
+    route as route_match, search as search_match, Candidate, ProjectProfile, RouteOutcome,
+    RouteRequest, ScoredSkill,
 };
-use phantom_store::Store;
+use phantom_store::{rfc3339_to_epoch, RouteEvent, Store};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -81,6 +82,7 @@ impl PhantomService {
         let all_tags = store.all_skill_tags()?;
         let all_caps = store.all_skill_capabilities()?;
         let all_triggers = store.all_skill_triggers()?;
+        let all_negative = store.all_skill_negative_triggers()?;
         let all_embeddings = store.all_embeddings(MODEL_NAME)?;
         let all_risk = store.all_latest_scan_risk()?;
         let mut out = Vec::new();
@@ -94,6 +96,22 @@ impl PhantomService {
             let tags = all_tags.get(&s.id).cloned().unwrap_or_default();
             let triggers = all_triggers.get(&s.id).cloned().unwrap_or_default();
             let caps = all_caps.get(&s.id).cloned().unwrap_or_default();
+            // Negative: frontmatter tersimpan + override config lokal
+            // (config dibaca segar tiap route, tidak dipersist agar
+            // penghapusan di config langsung berlaku).
+            let mut negative = all_negative.get(&s.id).cloned().unwrap_or_default();
+            if let Some(entries) = self.config.routing.negative.get(&s.id) {
+                for e in entries {
+                    let norm = e
+                        .to_lowercase()
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if !norm.is_empty() && !negative.contains(&norm) {
+                        negative.push(norm);
+                    }
+                }
+            }
             // Vektor hanya segar bila hash penanda cocok dengan versi teks
             // indeks saat ini (isi + kemampuan); vektor lama tanpa kemampuan
             // dianggap basi dan dibangun ulang oleh build_index.
@@ -116,6 +134,7 @@ impl PhantomService {
                 } else {
                     triggers
                 },
+                negative_triggers: negative,
                 capabilities: caps,
                 est_tokens: s.est_tokens.max(0) as usize,
                 metadata_incomplete: s.metadata_incomplete,
@@ -144,6 +163,7 @@ impl PhantomService {
             let have_tags = store.all_skill_tags()?;
             let have_triggers = store.all_skill_triggers()?;
             let have_caps = store.all_skill_capabilities()?;
+            let have_negative = store.all_skill_negative_triggers()?;
             for c in &candidates {
                 let skill = store.get_skill(&c.id)?;
                 if let Some(skill) = skill {
@@ -168,6 +188,24 @@ impl PhantomService {
                             caps = phantom_index::extract_capabilities(strip_frontmatter(&raw));
                             if !caps.is_empty() {
                                 store.set_skill_capabilities(&c.id, &caps)?;
+                            }
+                        }
+                    }
+                    // Backfill negative triggers frontmatter untuk instalasi
+                    // lama (sync baru mengisinya langsung; pola caps di atas).
+                    if !have_negative.contains_key(&c.id) {
+                        let slug = store.repo_slug_of(skill.repo_id)?.unwrap_or_default();
+                        let md = self
+                            .layout
+                            .repos()
+                            .join(&slug)
+                            .join(&skill.commit)
+                            .join(&skill.rel_path)
+                            .join("SKILL.md");
+                        if let Ok(raw) = std::fs::read_to_string(&md) {
+                            let neg = phantom_index::parse_negative_triggers(&raw);
+                            if !neg.is_empty() {
+                                store.set_skill_negative_triggers(&c.id, &neg, "frontmatter")?;
                             }
                         }
                     }
@@ -247,6 +285,7 @@ impl PhantomService {
     ) -> Result<RouteOutcome> {
         if !self.initialized() {
             return Ok(RouteOutcome {
+                route_id: None,
                 status: "not_initialized".into(), skills: Vec::new(), withheld: Vec::new(),
                 total_est_tokens: 0,
                 token_budget: token_budget.unwrap_or(self.config.routing.token_budget),
@@ -300,7 +339,7 @@ impl PhantomService {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        Ok(route_match(
+        let outcome = route_match(
             &candidates,
             &self.config.routing,
             &RouteRequest {
@@ -314,7 +353,59 @@ impl PhantomService {
                 now_epoch: now,
                 half_life_days: self.config.learning.half_life_days,
             },
-        ))
+        );
+        Ok(self.finish_route(outcome, task, context_hint))
+    }
+
+    fn learning_on(&self, store: &Store) -> bool {
+        self.config.learning.enabled
+            && store.get_meta("learning_enabled").ok().flatten().as_deref() != Some("off")
+    }
+
+    /// Lampirkan route_id acak 128-bit hex + catat route_events (tanpa teks
+    /// tugas mentah, hanya hash token) bila learning aktif; pangkas retensi.
+    /// Kegagalan pencatatan tidak menggagalkan route (learning = bantu).
+    fn finish_route(
+        &self,
+        mut out: RouteOutcome,
+        task: &str,
+        context_hint: Option<&str>,
+    ) -> RouteOutcome {
+        if !matches!(out.status.as_str(), "selected" | "suggestions" | "no_match") {
+            return out;
+        }
+        let route_id = new_route_id();
+        out.route_id = Some(route_id.clone());
+        if let Ok(store) = self.store.lock() {
+            if self.learning_on(&store) {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                let text = match context_hint {
+                    Some(h) if !h.trim().is_empty() => format!("{task} {h}"),
+                    _ => task.to_string(),
+                };
+                let hashes: Vec<String> = expand_task_tokens(&text)
+                    .iter()
+                    .map(|tok| sha256_hex(tok.as_bytes()))
+                    .collect();
+                let ev = RouteEvent {
+                    route_id,
+                    created_at: phantom_core::rfc3339_from_epoch(now),
+                    status: out.status.clone(),
+                    skills: out.skills.iter().map(|s| (s.id.clone(), s.score)).collect(),
+                    task_token_hashes: hashes,
+                };
+                if let Err(e) = store.prune_route_events(now) {
+                    eprintln!("[phantomskill] prune route_events gagal: {e}");
+                }
+                if let Err(e) = store.record_route_event(&ev) {
+                    eprintln!("[phantomskill] catat route_event gagal: {e}");
+                }
+            }
+        }
+        out
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<ScoredSkill>> {
@@ -329,6 +420,7 @@ impl PhantomService {
         &self,
         skill_ids: &[String],
         token_budget: Option<usize>,
+        route_id: Option<&str>,
     ) -> Result<serde_json::Value> {
         let budget = token_budget
             .unwrap_or(self.config.routing.token_budget)
@@ -397,7 +489,7 @@ impl PhantomService {
                         "source": {"repo": slug, "commit": skill.commit},
                         "truncated": true,
                     }));
-                    self.record_load(id);
+                    self.record_load_attributed(id, route_id);
                     continue;
                 }
                 skills.push(serde_json::json!({"id": id, "withheld": "token_budget",
@@ -417,22 +509,50 @@ impl PhantomService {
                 "source": {"repo": slug, "commit": skill.commit},
                 "security": {"overridden": skill.overridden, "baselined": skill.baselined},
             }));
-            self.record_load(id);
+            self.record_load_attributed(id, route_id);
         }
         Ok(serde_json::json!({
             "skills": skills, "token_budget": budget, "total_est_tokens": total,
         }))
     }
 
-    fn record_load(&self, skill_id: &str) {
+    /// Catat load dengan atribusi route (spec §4.2): skill di hasil route
+    /// dalam jendela atribusi -> selected_accepted/suggestion_chosen;
+    /// selain itu (tanpa route_id, kedaluwarsa, skill di luar hasil,
+    /// jendela 0) -> manual_load. Klien lama tanpa route_id tetap jalan.
+    fn record_load_attributed(&self, skill_id: &str, route_id: Option<&str>) {
         if !self.config.learning.enabled {
             return;
         }
         if let Ok(store) = self.store.lock() {
-            if store.get_meta("learning_enabled").ok().flatten().as_deref() == Some("off") {
+            if !self.learning_on(&store) {
                 return;
             }
-            let _ = store.record_learning("manual_load", skill_id, "", "");
+            let mut event = "manual_load";
+            let mut stored_route: Option<&str> = None;
+            let window = self.config.learning.attribution_window_mins;
+            if let Some(rid) =
+                route_id.filter(|r| r.len() == 32 && r.chars().all(|c| c.is_ascii_hexdigit()))
+            {
+                if let Ok(Some(ev)) = store.get_route_event(rid) {
+                    stored_route = Some(rid);
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0);
+                    let age = now - rfc3339_to_epoch(&ev.created_at);
+                    let in_window =
+                        window > 0 && age >= 0 && age <= (window as i64).saturating_mul(60);
+                    if in_window && ev.skills.iter().any(|(id, _)| id == skill_id) {
+                        event = match ev.status.as_str() {
+                            "selected" => "selected_accepted",
+                            "suggestions" => "suggestion_chosen",
+                            _ => "manual_load",
+                        };
+                    }
+                }
+            }
+            let _ = store.record_learning(event, skill_id, "", "", stored_route);
         }
     }
 
@@ -464,6 +584,28 @@ impl PhantomService {
             "repos": repos,
         }))
     }
+}
+
+/// route_id acak 128-bit hex, lokal saja. Entropi dari RandomState std
+/// (kunci acak OS per instans) + waktu/pid/counter, di-hash SHA-256.
+fn new_route_id() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut seed = Vec::new();
+    for _ in 0..2 {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u64(COUNTER.fetch_add(1, Ordering::SeqCst));
+        seed.extend_from_slice(&h.finish().to_le_bytes());
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    seed.extend_from_slice(&nanos.to_le_bytes());
+    seed.extend_from_slice(&std::process::id().to_le_bytes());
+    sha256_hex(&seed)[..32].to_string()
 }
 
 fn strip_frontmatter(text: &str) -> &str {
@@ -498,12 +640,14 @@ pub fn skill_json(s: &ScoredSkill) -> serde_json::Value {
                      "overridden": s.overridden, "baselined": s.baselined},
         "layers": {"trigger": (s.layers.trigger * 1000.0).round() / 1000.0,
                    "embedding": s.layers.embedding.map(|e| (e * 1000.0).round() / 1000.0),
-                   "keyword": (s.layers.keyword * 1000.0).round() / 1000.0},
+                   "keyword": (s.layers.keyword * 1000.0).round() / 1000.0,
+                   "negative": (s.layers.negative * 1000.0).round() / 1000.0},
     })
 }
 
 pub fn route_json(out: &RouteOutcome) -> serde_json::Value {
     serde_json::json!({
+        "route_id": out.route_id,
         "status": out.status,
         "skills": out.skills.iter().map(skill_json).collect::<Vec<_>>(),
         "withheld": out.withheld,
@@ -512,7 +656,272 @@ pub fn route_json(out: &RouteOutcome) -> serde_json::Value {
         "embedding": out.embedding,
         "reason": out.reason,
         "next": if out.status == "selected" || out.status == "suggestions" {
-            "Call phantom_load with the chosen skill id(s) to load content."
+            "Call phantom_load with the chosen skill id(s) and this route_id to load content."
         } else { "" },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_service(tag: &str) -> (PhantomService, PathBuf) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "phantom-svc-{}-{}-{}",
+            tag,
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let svc = PhantomService::open(Some(&dir)).unwrap();
+        (svc, dir)
+    }
+
+    /// Pasang skill approved (atau status lain) lengkap dengan file cache.
+    fn add_skill(svc: &PhantomService, name: &str, desc: &str, status: &str) -> String {
+        let id = format!("acme-skills/{name}");
+        let rel = format!("skills/{name}");
+        let dir = svc
+            .layout
+            .repos()
+            .join("acme-skills")
+            .join("abc123")
+            .join(&rel);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {desc}\n---\n# {name}\nIsi skill {name}.\n"),
+        )
+        .unwrap();
+        let hash = hash_dir(&dir).unwrap();
+        let store = svc.store.lock().unwrap();
+        let repo = store
+            .upsert_repo(
+                "acme-skills",
+                "https://github.com/acme/skills",
+                "main",
+                None,
+                "user",
+            )
+            .unwrap();
+        store
+            .upsert_skill(
+                &id,
+                repo.id,
+                name,
+                desc,
+                &rel,
+                &hash,
+                "abc123",
+                100,
+                false,
+                false,
+                "{}",
+                status,
+                &[name.to_string()],
+                &[name.replace('-', " ")],
+            )
+            .unwrap();
+        id
+    }
+
+    fn counts(svc: &PhantomService) -> std::collections::BTreeMap<String, i64> {
+        svc.store.lock().unwrap().learning_event_counts().unwrap()
+    }
+
+    #[test]
+    fn route_load_attribution_selected_manual_expired_suggestion() {
+        let (svc, dir) = tmp_service("attr");
+        let pdf = add_skill(
+            &svc,
+            "pdf",
+            "Create edit merge split PDF documents",
+            "approved",
+        );
+        // Route nyata -> route_id 32 hex, tersimpan tanpa teks mentah.
+        let out = svc
+            .route("merge pdf documents", None, None, None, None)
+            .unwrap();
+        assert_eq!(out.status, "selected");
+        let rid = out.route_id.clone().expect("route_id ada");
+        assert_eq!(rid.len(), 32);
+        assert!(rid.chars().all(|c| c.is_ascii_hexdigit()));
+        {
+            let store = svc.store.lock().unwrap();
+            let ev = store.get_route_event(&rid).unwrap().unwrap();
+            assert_eq!(ev.status, "selected");
+            assert!(ev.skills.iter().any(|(id, _)| id == &pdf));
+            assert!(!ev.task_token_hashes.is_empty());
+            assert!(ev.task_token_hashes.iter().all(|h| h.len() == 64));
+        }
+        let json = route_json(&out);
+        assert_eq!(json["route_id"], rid);
+        // Load dengan route_id dalam jendela -> selected_accepted.
+        let loaded = svc
+            .load(std::slice::from_ref(&pdf), None, Some(&rid))
+            .unwrap();
+        assert!(loaded["skills"][0]["content"].is_string());
+        assert_eq!(counts(&svc)["selected_accepted"], 1);
+        // Klien lama tanpa route_id -> manual_load, tetap jalan.
+        svc.load(std::slice::from_ref(&pdf), None, None).unwrap();
+        assert_eq!(counts(&svc)["manual_load"], 1);
+        // Suggestion: route_event suggestions segar -> suggestion_chosen.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        {
+            let store = svc.store.lock().unwrap();
+            store
+                .record_route_event(&RouteEvent {
+                    route_id: "a".repeat(32),
+                    created_at: phantom_core::rfc3339_from_epoch(now),
+                    status: "suggestions".into(),
+                    skills: vec![(pdf.clone(), 0.5)],
+                    task_token_hashes: vec![],
+                })
+                .unwrap();
+            // Kedaluwarsa: 31 menit lalu, jendela default 30.
+            store
+                .record_route_event(&RouteEvent {
+                    route_id: "b".repeat(32),
+                    created_at: phantom_core::rfc3339_from_epoch(now - 31 * 60),
+                    status: "selected".into(),
+                    skills: vec![(pdf.clone(), 0.9)],
+                    task_token_hashes: vec![],
+                })
+                .unwrap();
+        }
+        svc.load(std::slice::from_ref(&pdf), None, Some(&"a".repeat(32)))
+            .unwrap();
+        assert_eq!(counts(&svc)["suggestion_chosen"], 1);
+        svc.load(std::slice::from_ref(&pdf), None, Some(&"b".repeat(32)))
+            .unwrap();
+        assert_eq!(counts(&svc)["manual_load"], 2, "kedaluwarsa = manual");
+        // route_id tak dikenal -> manual.
+        svc.load(std::slice::from_ref(&pdf), None, Some(&"c".repeat(32)))
+            .unwrap();
+        assert_eq!(counts(&svc)["manual_load"], 3);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn learning_off_clears_route_events_and_stops_recording() {
+        let (mut svc, dir) = tmp_service("off");
+        let pdf = add_skill(
+            &svc,
+            "pdf",
+            "Create edit merge split PDF documents",
+            "approved",
+        );
+        let out = svc
+            .route("merge pdf documents", None, None, None, None)
+            .unwrap();
+        assert!(out.route_id.is_some());
+        assert_eq!(svc.store.lock().unwrap().route_event_count().unwrap(), 1);
+        // learning off (jalur CLI): meta off + clear menghapus keduanya.
+        {
+            let store = svc.store.lock().unwrap();
+            store.set_meta("learning_enabled", "off").unwrap();
+            store.clear_learning().unwrap();
+            assert_eq!(store.route_event_count().unwrap(), 0);
+        }
+        // Route saat off: route_id tetap dikembalikan, tidak dicatat.
+        let out = svc
+            .route("merge pdf documents", None, None, None, None)
+            .unwrap();
+        assert!(out.route_id.is_some());
+        assert_eq!(svc.store.lock().unwrap().route_event_count().unwrap(), 0);
+        // Load saat off: tidak ada event.
+        svc.load(std::slice::from_ref(&pdf), None, out.route_id.as_deref())
+            .unwrap();
+        assert!(counts(&svc).is_empty());
+        // Config learning.enabled=false juga tidak mencatat route.
+        svc.config.learning.enabled = false;
+        svc.store
+            .lock()
+            .unwrap()
+            .set_meta("learning_enabled", "on")
+            .unwrap();
+        svc.route("merge pdf documents", None, None, None, None)
+            .unwrap();
+        assert_eq!(svc.store.lock().unwrap().route_event_count().unwrap(), 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn negative_frontmatter_and_config_override_in_candidates() {
+        let (mut svc, dir) = tmp_service("neg");
+        let pdf = add_skill(
+            &svc,
+            "pdf",
+            "Create edit merge split PDF documents",
+            "approved",
+        );
+        let _sheet = add_skill(
+            &svc,
+            "spreadsheet",
+            "Spreadsheet excel csv tables formulas",
+            "approved",
+        );
+        // Frontmatter tersimpan (jalur sync) + override config.
+        svc.store
+            .lock()
+            .unwrap()
+            .set_skill_negative_triggers(&pdf, &["spreadsheet".into()], "frontmatter")
+            .unwrap();
+        svc.config
+            .routing
+            .negative
+            .insert(pdf.clone(), vec!["Excel".into()]);
+        let out = svc
+            .route(
+                "merge pdf documents spreadsheet excel",
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let pdf_hit = out.skills.iter().find(|s| s.id == pdf);
+        if let Some(hit) = pdf_hit {
+            assert!(
+                (hit.layers.negative + 0.24).abs() < 1e-9,
+                "negative={}",
+                hit.layers.negative
+            );
+            assert!(hit.reason.contains("negative trigger"));
+            let json = skill_json(hit);
+            assert_eq!(json["layers"]["negative"], -0.24);
+        } else {
+            // Penalti menjatuhkan pdf dari hasil: juga sah (ambang), tapi
+            // kandidat harus membawa kedua sumber negative.
+            let cands = svc.approved_candidates().unwrap();
+            let c = cands.iter().find(|c| c.id == pdf).unwrap();
+            assert!(c.negative_triggers.contains(&"spreadsheet".to_string()));
+            assert!(c.negative_triggers.contains(&"excel".to_string()));
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn quarantined_never_routed_or_loaded() {
+        let (svc, dir) = tmp_service("quar");
+        let bad = add_skill(
+            &svc,
+            "pdf",
+            "Create edit merge split PDF documents",
+            "quarantined",
+        );
+        let out = svc
+            .route("merge pdf documents", None, None, None, None)
+            .unwrap();
+        assert!(out.skills.iter().all(|s| s.id != bad));
+        let loaded = svc.load(std::slice::from_ref(&bad), None, None).unwrap();
+        assert!(loaded["skills"][0]["error"].is_string());
+        assert!(counts(&svc).is_empty(), "karantina tidak mencatat learning");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
