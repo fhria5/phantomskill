@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod init_download;
+
 #[derive(Parser)]
 #[command(
     name = "phantomskill",
@@ -38,7 +40,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Siapkan direktori data, DB, config; daftarkan bundle pemindai bila diberikan
+    /// Siapkan data dir; tanpa flag arsip: unduh scanner+model+baselines
+    /// dari rilis resmi sesudah konfirmasi (atau --yes), verifikasi SHA-256
     Init {
         /// Paket profesi starter (daftar repo kurasi, bukan bundel skill)
         #[arg(long)]
@@ -49,19 +52,32 @@ enum Command {
         /// Folder model embedding lokal (AllMiniLML6V2Q) yang sudah diunduh
         #[arg(long)]
         model_path: Option<PathBuf>,
-        /// Paket bundle pemindai terkompresi (.tar.xz/.tar.gz) dari rilis terpin
+        /// Paket bundle pemindai (.tar.gz/.zip; .tar.xz lama diterima) jalur offline
         #[arg(long)]
         scanner_archive: Option<PathBuf>,
         /// SHA-256 terpin paket pemindai (wajib bersama --scanner-archive)
         #[arg(long)]
         scanner_sha256: Option<String>,
-        /// Paket model+ONNX Runtime terkompresi (.tar.xz/.tar.gz) dari rilis terpin
+        /// Paket model+ONNX Runtime (.tar.gz/.zip; .tar.xz lama diterima) jalur offline
         #[arg(long)]
         model_archive: Option<PathBuf>,
         /// SHA-256 terpin paket model (wajib bersama --model-archive)
         #[arg(long)]
         model_sha256: Option<String>,
+        /// Pin tag rilis untuk unduhan init (mis. v0.2.0)
         #[arg(long)]
+        release_tag: Option<String>,
+        /// URL manifest alternatif (HTTPS host allowlist; file:// untuk uji lokal)
+        #[arg(long)]
+        manifest_url: Option<String>,
+        /// Tanpa jaringan: wajib arsip/path scanner+model lengkap
+        #[arg(long)]
+        offline: bool,
+        /// Paksa unduh ulang / izinkan penurunan versi
+        #[arg(long)]
+        force: bool,
+        /// Konfirmasi unduhan non-interaktif
+        #[arg(long, short = 'y')]
         yes: bool,
     },
     /// Kelola repo sumber skill (GitHub atau folder lokal)
@@ -707,8 +723,45 @@ fn run(cli: Cli) -> Result<i32> {
             scanner_sha256,
             model_archive,
             model_sha256,
-            yes: _,
+            release_tag,
+            manifest_url,
+            offline,
+            force,
+            yes,
         } => {
+            // Validasi kombinasi flag sebelum menyentuh apa pun.
+            if scanner_sha256.is_some() && scanner_archive.is_none() {
+                return Err("--scanner-sha256 hanya bersama --scanner-archive".into());
+            }
+            if model_sha256.is_some() && model_archive.is_none() {
+                return Err("--model-sha256 hanya bersama --model-archive".into());
+            }
+            let scanner_manual = scanner_archive.is_some() || scanner_path.is_some();
+            let model_manual = model_archive.is_some() || model_path.is_some();
+            if offline && !(scanner_manual && model_manual) {
+                return Err(
+                    "--offline wajib disertai sumber scanner DAN model lengkap, contoh:                      phantomskill init --offline --scanner-archive <file>                      --scanner-sha256 <hex> --model-archive <file> --model-sha256 <hex>                      (atau --scanner-path/--model-path). Tanpa --offline, init mengunduh                      dari rilis resmi sesudah konfirmasi."
+                        .into(),
+                );
+            }
+            if offline && (release_tag.is_some() || manifest_url.is_some()) {
+                return Err("--offline tidak bisa digabung --release-tag/--manifest-url".into());
+            }
+            let needs_download = !offline && !(scanner_manual && model_manual);
+            if !needs_download && (release_tag.is_some() || manifest_url.is_some()) {
+                return Err(
+                    "--release-tag/--manifest-url hanya untuk init unduh; sumber                      scanner+model manual sudah lengkap"
+                        .into(),
+                );
+            }
+            if let Some(profile) = &profile {
+                if profile != "developer" {
+                    return Err(format!(
+                        "profil starter \"{profile}\" belum ada; tersedia: developer"
+                    )
+                    .into());
+                }
+            }
             let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
             if !ctx.layout.config().exists() {
                 std::fs::write(ctx.layout.config(), ctx.config.to_toml()?)?;
@@ -796,14 +849,35 @@ fn run(cli: Cli) -> Result<i32> {
                 )?;
                 model_registered = true;
             }
-            let mut starter_added = Vec::new();
-            if let Some(profile) = &profile {
-                if profile != "developer" {
-                    return Err(format!(
-                        "profil starter \"{profile}\" belum ada; tersedia: developer"
-                    )
-                    .into());
+            let mut download_report = None;
+            if needs_download {
+                let report = init_download::run_init_download(
+                    &ctx,
+                    &init_download::InitDownloadOpts {
+                        release_tag,
+                        manifest_url,
+                        yes,
+                        force,
+                        scanner_manual,
+                        model_manual,
+                    },
+                )?;
+                if report.cancelled {
+                    // Tolak konfirmasi: tidak ada unduhan/pemasangan, exit jelas.
+                    if json {
+                        print_json(&serde_json::json!({
+                            "cancelled": true,
+                            "download": report,
+                        }));
+                    }
+                    return Ok(1);
                 }
+                scanner_registered = scanner_registered || report.scanner_installed;
+                model_registered = model_registered || report.model_installed;
+                download_report = Some(report);
+            }
+            let mut starter_added = Vec::new();
+            if profile.is_some() {
                 for (slug, url, pin) in STARTER_DEVELOPER {
                     ctx.store
                         .upsert_repo(slug, url, "main", Some(pin), "starter")?;
@@ -820,7 +894,9 @@ fn run(cli: Cli) -> Result<i32> {
                 "model_registered": model_registered,
                 "model_present": phantom_embed::model_present(&ctx.layout.models()),
                 "starter_repos": starter_added,
-                "note": "Paket terkompresi terpin dipasang dengan init --scanner-archive/--model-archive + SHA-256; jalur lokal --scanner-path/--model-path tetap ada. Unduhan otomatis dari rilis resmi belum tersedia. Tanpa pemindai semua skill dikarantina (fail-closed); tanpa model routing trigger+keyword saja.",
+                "download": download_report,
+                "baselines_curated": ctx.layout.curated_baselines().to_string_lossy(),
+                "note": "Init polos mengunduh scanner+model+baselines dari rilis resmi sesudah konfirmasi (atau --yes) dan memverifikasi SHA-256 sebelum ekstrak; --offline dengan --scanner-archive/--model-archive + SHA-256 tetap ada. Baseline kurasi tersimpan di baselines/curated; pemasangan penuh per skill menyusul lewat baseline sync. Tanpa pemindai semua skill dikarantina (fail-closed); tanpa model routing trigger+keyword saja.",
             });
             if json {
                 print_json(&out);

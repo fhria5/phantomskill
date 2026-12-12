@@ -36,7 +36,11 @@ jobs:
         run: |
           ls -la
           sha256sum -c SHA256SUMS
-          test "$(ls phantomskill-* | wc -l)" -eq 12
+          # 13 paket (12 target + baselines) + install.sh/install.ps1
+          # + manifest.json + SHA256SUMS = 17 berkas.
+          test "$(ls phantomskill-* | wc -l)" -eq 13
+          test -f install.sh && test -f install.ps1
+          test "$(ls | wc -l)" -eq 17
 
       - name: Unggah ke GitHub Release
         env:

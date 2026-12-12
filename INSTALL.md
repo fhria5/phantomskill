@@ -37,46 +37,68 @@ them). If the user's machine is an Intel Mac, stop and tell them.
 
 ### 2. Download the release artifacts
 
-From the latest release on the project's GitHub Releases page, download
-into a folder the user approves:
+Two supported paths. **Preferred (installer):** download `install.sh`
+(Windows: `install.ps1`) from the latest release, show it to the user,
+and — only with approval — run it. It verifies the binary package
+SHA-256 against `manifest.json` before extracting, installs to
+`~/.local/bin` (Windows: `%LOCALAPPDATA%\PhantomSkill\bin`) without
+sudo/admin or PATH edits, and runs `phantomskill init --yes --profile
+developer`. Do not pipe it blindly (`curl | sh`) on the user's behalf
+without showing the script first; the manual path below is always
+available. `PHANTOMSKILL_NO_INIT=1` installs only the binary.
 
-- `phantomskill-<target>.xz` (Windows: `phantomskill-<target>.zip`)
-- `phantomskill-scanner-<version>-<target>.tar.xz` (the exact file names
-  and `<version>` are the `file` fields in `manifest.json`; filter
-  `packages[]` by `name` + your `target`)
-- `phantomskill-model-all-MiniLM-L6-v2-quantized-<target>.tar.xz`
+**Manual:** from the latest release on the project's GitHub Releases
+page, download into a folder the user approves:
+
+- `phantomskill-<target>.tar.gz` (Windows: `phantomskill-<target>.zip`)
 - `manifest.json`
 
-Total download is about 59-79 MB depending on platform (Linux x64
-78.8 MB in v0.1.0).
+The scanner, model, and baselines packages are downloaded by `init`
+itself in step 4; you do not need to fetch them separately unless the
+user wants the fully offline path. Total first download was about
+59-79 MB in v0.1.3 (`.tar.xz` era); package format is now `.tar.gz`
+(Unix) / `.zip` (Windows), so read sizes from `manifest.json`.
 
-### 3. Verify and extract the binary
+### 3. Verify and extract the binary (manual path)
 
-Compute the SHA-256 of the binary archive and compare it with the
+Compute the SHA-256 of the binary package and compare it with the
 `phantomskill` entry for your target in `manifest.json`. **Stop if it
-does not match.** Then extract it: `xz -dk phantomskill-<target>.xz` produces a
-file named `phantomskill-<target>` — rename it to `phantomskill`
-(Windows: expand the zip, it contains `phantomskill.exe`). Place it
-where the user wants it (for example `~/.local/bin/`), `chmod +x` on
-Linux/macOS, and use its **absolute path** in every later step unless
-that folder is on the user's `PATH`. Verify with
-`/absolute/path/to/phantomskill --version`.
+does not match.** Then extract it (`tar -xzf phantomskill-<target>.tar.gz`
+produces `phantomskill`; Windows: expand the zip, it contains
+`phantomskill.exe`). Place it where the user wants it (for example
+`~/.local/bin/`), `chmod +x` on Linux/macOS, and use its **absolute
+path** in every later step unless that folder is on the user's `PATH`.
+Verify with `/absolute/path/to/phantomskill --version`.
 
-### 4. Initialize (scanner + model + starter repositories)
-
-Read the `scanner` and `model` SHA-256 values for your target from
-`manifest.json`, then run:
+### 4. Initialize (scanner + model + baselines + starter repositories)
 
 ```bash
-phantomskill init --profile developer \
-  --scanner-archive phantomskill-scanner-<version>-<target>.tar.xz \
+phantomskill init --profile developer
+```
+
+`init` detects the platform, shows the artifacts and sizes from the
+latest release manifest, and asks for confirmation `[Y/n]` before
+downloading the scanner, model, and curated baselines; every package
+is SHA-256-verified before extraction, and a mismatch stops setup with
+the previous installation untouched. Show the user that summary and
+get approval before answering yes (or pass `--yes` only after the user
+approved the download). `--release-tag vX.Y.Z` pins a release.
+
+Fully offline alternative (air-gapped): download the scanner and model
+packages plus `manifest.json` yourself, verify them, then:
+
+```bash
+phantomskill init --offline --profile developer \
+  --scanner-archive phantomskill-scanner-<version>-<target>.tar.gz \
   --scanner-sha256 <sha256-from-manifest> \
-  --model-archive phantomskill-model-all-MiniLM-L6-v2-quantized-<target>.tar.xz \
+  --model-archive phantomskill-model-all-MiniLM-L6-v2-quantized-<target>.tar.gz \
   --model-sha256 <sha256-from-manifest>
 ```
 
-PhantomSkill re-verifies both checksums itself and refuses to extract on
-mismatch. If it refuses, stop and report; do not work around it.
+(Windows packages are `.zip`; old `.tar.xz` packages from v0.1.3 are
+still accepted.) PhantomSkill re-verifies both checksums itself and
+refuses to extract on mismatch. If it refuses, stop and report; do not
+work around it.
 
 ### 5. First sync and index
 
@@ -97,13 +119,14 @@ error. Report how many skills were approved and how many quarantined
 
 Without baselines, expect roughly half the starter skills quarantined
 (17 approved / 18 quarantined measured on v0.1.0); the 23.5% figure in
-the README is after baselines. Optionally, with the user's approval,
-install the curated starter baselines: they live in this repository's
-`starter/baselines/` folder (not in the release assets — clone or
-download the repo), one YAML per skill, e.g.
-`phantomskill baseline add anthropics-skills/frontend-design starter/baselines/anthropics-skills/frontend-design.yaml --reason "curated starter baseline"`,
+the README is after baselines. `init` already downloaded the curated
+baselines package and stored it verified under `baselines/curated/` in
+the data directory. Optionally, with the user's approval, install them
+per skill, e.g.
+`phantomskill baseline add anthropics-skills/frontend-design <data-dir>/baselines/curated/anthropics-skills/frontend-design.yaml --reason "curated starter baseline"`,
 then run `phantomskill sync` again (a few minutes; only changed skills
-rescan). This approves a few more reviewed starter skills.
+rescan). This approves a few more reviewed starter skills. (Bulk
+`baseline sync` is planned, not yet available — do not invent it.)
 
 ### 6. Register the MCP server
 
@@ -148,7 +171,8 @@ themselves with `phantomskill override <skill_id> --reason "..."`.
 
 - Checksum mismatch → stop, report the file and both hashes. Never
   proceed.
-- `doctor` says scanner missing → re-run step 4; without a scanner every
+- `doctor` says scanner missing → re-run step 4 (`phantomskill init`);
+  without a scanner every
   skill stays quarantined by design.
 - Sync is slow → it is scanning; let it finish. Do not disable the
   security gate to speed it up; there is no supported way to do that.

@@ -1,6 +1,9 @@
 # Uji mesin bersih: unduh aset rilis terbit di runner bersih per target,
-# verifikasi checksum, init, doctor, route no_match, lalu sync repo
-# fixture lokal kecil + route benar. Manual saja (workflow_dispatch).
+# verifikasi checksum, ekstrak binary (.tar.gz Unix / .zip Windows),
+# init unduh otomatis terverifikasi dari rilis itu (--release-tag),
+# doctor, route no_match, lalu sync repo fixture lokal kecil + route
+# benar. Manual saja (workflow_dispatch); otomatisasi sesudah publish
+# adalah PR4.
 name: Validate release (clean machine)
 
 on:
@@ -43,44 +46,36 @@ jobs:
         run: |
           mkdir -p dl && cd dl
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern "*$TARGET*" --pattern manifest.json --pattern SHA256SUMS
+            --pattern "*$TARGET*" --pattern "phantomskill-baselines-*" \
+            --pattern manifest.json --pattern SHA256SUMS \
+            --pattern install.sh --pattern install.ps1
           ls -la
 
       - name: Verifikasi SHA256SUMS (paket target ini)
         working-directory: dl
         run: |
-          grep "$TARGET" SHA256SUMS > sums.txt
+          grep -E "$TARGET|baselines|install\." SHA256SUMS > sums.txt
           cat sums.txt
           if command -v sha256sum >/dev/null; then sha256sum -c sums.txt;
           else shasum -a 256 -c sums.txt; fi
 
-      - name: Ekstrak binary + init + doctor + route no_match
+      - name: Ekstrak binary + init unduh + doctor + route no_match
         run: |
           cd dl
           if [ "$TARGET" = "windows-x64" ]; then
             python3 -m zipfile -e "phantomskill-$TARGET.zip" .
             BIN=./phantomskill.exe
           else
-            xz -dk "phantomskill-$TARGET.xz"
-            mv "phantomskill-$TARGET" phantomskill
+            tar -xzf "phantomskill-$TARGET.tar.gz"
             chmod +x phantomskill
             BIN=./phantomskill
           fi
           "$BIN" --version
-          read SCANNER SCANNER_SHA MODEL MODEL_SHA <<<"$(python3 - "$TARGET" <<'PY'
-          import json,sys
-          pkgs=json.load(open("manifest.json"))["packages"]
-          def pick(name):
-              p=[x for x in pkgs if x["name"]==name and x["target"]==sys.argv[1]][0]
-              return p["file"],p["sha256"]
-          s,ss=pick("scanner"); m,ms=pick("model")
-          print(s,ss,m,ms)
-          PY
-          )"
           export PHANTOMSKILL_HOME="$PWD/data"
-          time "$BIN" --json init --profile developer \
-            --scanner-archive "$SCANNER" --scanner-sha256 "$SCANNER_SHA" \
-            --model-archive "$MODEL" --model-sha256 "$MODEL_SHA"
+          # Jalur pengguna baru: init mengunduh scanner+model+baselines
+          # dari rilis ini dan memverifikasi SHA-256 sebelum ekstrak.
+          time "$BIN" --json init --yes --profile developer --release-tag "$TAG"
+          test -f data/baselines/curated/manifest.toml
           "$BIN" --json doctor | tee doctor.json
           "$BIN" --json route "Build a landing page for a coffee shop" | tee route-before.json
           grep -q no_match route-before.json

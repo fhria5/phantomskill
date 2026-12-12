@@ -3,7 +3,9 @@
 # PENTING: workflow ini TIDAK membuat GitHub Release dan tidak
 # mempublikasikan apa pun (permissions contents: read). Publikasi
 # dilakukan manual oleh pemilik setelah memeriksa artefak
-# "phantomskill-release-all" (manifest.json + SHA256SUMS + 12 paket).
+# "phantomskill-release-all" (manifest.json + SHA256SUMS + 13 paket
+# [12 target .tar.gz/.zip + baselines .tar.gz] + install.sh/install.ps1
+# = 17 berkas).
 # Trigger tag v* hanya memulai build; workflow_dispatch untuk uji kering.
 #
 # TODO-verify (wajib ditutup pada jalan pertama CI, lihat laporan Fase 4):
@@ -241,27 +243,62 @@ jobs:
           manifests = sorted(root.glob("*/manifest.json"))
           if len(manifests) != 4:
               raise SystemExit(f"harap 4 manifest per target, dapat {len(manifests)}")
-          packages = []
+          packages, seen = [], {}
           for mf in manifests:
-              for e in json.loads(mf.read_text())["packages"]:
+              doc = json.loads(mf.read_text())
+              if doc.get("schema") != "phantomskill-manifest/2":
+                  raise SystemExit(f"schema manifest bukan /2: {mf}")
+              for e in doc["packages"]:
                   src = mf.parent / e["file"]
                   data = src.read_bytes()
                   if hashlib.sha256(data).hexdigest() != e["sha256"] or len(data) != e["size_bytes"]:
                       raise SystemExit(f"checksum/ukuran tidak cocok: {e['file']}")
+                  key = (e["name"], e["target"])
+                  if key in seen:
+                      # Baselines target=any dibuat tiap job target; wajib identik.
+                      if seen[key] != e:
+                          raise SystemExit(f"entri {key} berbeda antar job target")
+                      continue
+                  seen[key] = e
                   shutil.copyfile(src, out / e["file"])
                   packages.append(e)
-          if len(packages) != 12:
-              raise SystemExit(f"harap 12 paket (4 target x 3), dapat {len(packages)}")
-          order = {"phantomskill": 0, "scanner": 1, "model": 2}
-          packages.sort(key=lambda e: (e["target"], order.get(e["name"], 9), e["name"]))
-          (out / "manifest.json").write_text(
-              json.dumps({"packages": packages}, indent=2) + "\n")
-          (out / "SHA256SUMS").write_text("".join(
-              f"{e['sha256']}  {e['file']}\n"
-              for e in sorted(packages, key=lambda e: e["file"])))
+          if len(packages) != 13:
+              raise SystemExit(f"harap 13 paket (4 target x 3 + baselines), dapat {len(packages)}")
+          # Format terkunci: .tar.gz Unix, .zip Windows, baselines .tar.gz.
+          for e in packages:
+              want = ".zip" if e["target"] == "windows-x64" else ".tar.gz"
+              if not e["file"].endswith(want):
+                  raise SystemExit(f"format paket salah: {e['file']} (harap {want})")
+          # Installer ikut aset; identik antar job, checksum ke SHA256SUMS.
+          installers = []
+          for name in ("install.sh", "install.ps1"):
+              copies = sorted(root.glob(f"*/{name}"))
+              if len(copies) != 4:
+                  raise SystemExit(f"harap 4 salinan {name}, dapat {len(copies)}")
+              digests = {hashlib.sha256(c.read_bytes()).hexdigest() for c in copies}
+              if len(digests) != 1:
+                  raise SystemExit(f"{name} berbeda antar job target")
+              shutil.copyfile(copies[0], out / name)
+              installers.append((name, digests.pop()))
+          order = {"phantomskill": 0, "scanner": 1, "model": 2, "baselines": 3}
+          packages.sort(key=lambda e: (e["target"] == "any", e["target"],
+                                       order.get(e["name"], 9), e["name"]))
+          tags = {json.loads(mf.read_text()).get("release_tag") for mf in manifests}
+          if len(tags) != 1:
+              raise SystemExit(f"release_tag tidak seragam: {tags}")
+          manifest = {"schema": "phantomskill-manifest/2", "packages": packages}
+          tag = tags.pop()
+          if tag:
+              manifest = {"schema": "phantomskill-manifest/2",
+                          "release_tag": tag, "packages": packages}
+          (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          sums = sorted([(e["file"], e["sha256"]) for e in packages] + installers)
+          (out / "SHA256SUMS").write_text(
+              "".join(f"{sha}  {file}\n" for file, sha in sums))
           for e in packages:
               print(e["target"], e["file"], e["size_bytes"])
-          print("total byte:", sum(e["size_bytes"] for e in packages))
+          print("total byte paket:", sum(e["size_bytes"] for e in packages))
+          print("berkas rilis:", len(list(out.iterdir())), "(harap 17)")
           PY
           ls -la release-all
 

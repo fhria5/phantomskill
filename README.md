@@ -20,9 +20,12 @@ gate, across 47 English and Indonesian tasks:
   1,795 tokens of loaded skill content per task).
 - Skills that fail the security scan are never loaded: **0 leaks** in our
   quarantine-target tests.
-- First download is **59-79 MB** depending on platform (Linux x64
-  78.8 MB in v0.1.0; binary, scanner bundle, and embedding model),
-  verified by SHA-256 before anything is extracted.
+- First download was **59-79 MB** depending on platform in v0.1.3
+  (binary, scanner bundle, and embedding model, `.tar.xz` packages),
+  verified by SHA-256 before anything is extracted. Packages switch to
+  `.tar.gz` (Unix) / `.zip` (Windows) from the next release, so sizes
+  will differ; the release manifest is the source of truth, not this
+  paragraph.
 
 These numbers come from one test corpus dominated by automation skills;
 your mileage will vary. Full reports are in `docs/`.
@@ -62,52 +65,87 @@ and reports say so.
 
 ## Install
 
-### With your AI agent (recommended)
+### One line (Linux/macOS, Windows)
+
+```bash
+curl -fsSL https://github.com/fhria5/phantomskill/releases/latest/download/install.sh | sh
+```
+```powershell
+irm https://github.com/fhria5/phantomskill/releases/latest/download/install.ps1 | iex
+```
+
+The installer is a short readable script in this repo (`install.sh` /
+`install.ps1`): it detects your platform, downloads `manifest.json` and
+the binary package (`.tar.gz` on Unix, `.zip` on Windows) from GitHub
+Releases, verifies SHA-256 **before** extracting or running anything,
+installs to `~/.local/bin` (Windows: `%LOCALAPPDATA%\PhantomSkill\bin`)
+without sudo/admin and without editing your PATH or shell rc, then runs
+`phantomskill init --yes --profile developer`, which downloads the
+scanner, model, and curated baselines — also SHA-256-verified before
+extraction. It does **not** run the first sync for you.
+
+`curl | sh` means running a script you have not read; if you prefer not
+to, use the manual verified path below or the agent path. Overrides:
+`PHANTOMSKILL_INSTALL_DIR`, `PHANTOMSKILL_VERSION` (pin a release tag),
+`PHANTOMSKILL_NO_INIT=1`.
+
+Intel Macs are not supported: ONNX Runtime no longer ships builds for
+them. Supported: Linux x64/arm64, macOS Apple Silicon, Windows x64.
+macOS Gatekeeper / Windows SmartScreen may warn about the unsigned
+binary; that is expected for now.
+
+### With your AI agent
 
 Share this repository's link with your coding agent (Claude Code,
 OpenCode, Hermes, or similar) and ask it to install PhantomSkill. The
-agent follows [INSTALL.md](INSTALL.md): download the release binary for
-your OS, verify its SHA-256 against the release manifest, set up the
-scanner and model bundles (also checksum-verified), sync the starter
-repositories, register the MCP server, and report back. It will show you
-the steps and wait for your approval before running anything, and it will
-never ask for credentials.
+agent follows [INSTALL.md](INSTALL.md): show the steps, wait for your
+approval, verify SHA-256 checksums against the release manifest before
+running anything, stop on mismatch, never ask for credentials.
 
 ### Manually
 
-Download from the GitHub Releases page for your platform
-(Linux x64/arm64, macOS arm64, Windows x64). Intel Macs are not
-supported: ONNX Runtime no longer ships builds for them.
+Download from the GitHub Releases page for your platform:
 
-- `phantomskill-<target>.xz` (or `.zip` on Windows) — the binary
-- `phantomskill-scanner-<version>-<target>.tar.xz` — security scanner bundle
-- `phantomskill-model-all-MiniLM-L6-v2-quantized-<target>.tar.xz` — embedding model
+- `phantomskill-<target>.tar.gz` (Windows: `.zip`) — the binary
 - `manifest.json` — SHA-256 and size of every artifact
 
-Verify the binary's checksum against `manifest.json`, extract it, then:
+Verify the binary package checksum against `manifest.json`, extract it
+(`tar -xzf ...` / `Expand-Archive`), put `phantomskill` where you want
+it, then:
 
 ```bash
-phantomskill init --profile developer \
-  --scanner-archive phantomskill-scanner-<version>-<target>.tar.xz \
-  --scanner-sha256 <sha256-from-manifest> \
-  --model-archive phantomskill-model-all-MiniLM-L6-v2-quantized-<target>.tar.xz \
-  --model-sha256 <sha256-from-manifest>
+phantomskill init --profile developer   # shows artifacts+sizes, asks [Y/n],
+                                        # downloads scanner+model+baselines
+                                        # (SHA-256 verified before extract)
 phantomskill sync      # clone + security-scan the starter repositories
 phantomskill index     # build the routing index
 phantomskill doctor    # check scanner, model, database
 phantomskill route "Build a landing page for a coffee shop"
 ```
 
-The first sync scans every skill, so it takes a while (roughly 20 seconds
-per skill; the starter set is 35 skills). Later syncs reuse cached
-verdicts and only rescan what changed. You do not need Python, Node, or
-Docker; the scanner bundle carries its own isolated runtime.
+`init` without flags downloads from the latest official release after
+an interactive confirmation; `--yes`/`-y` is the non-interactive form,
+`--release-tag vX.Y.Z` pins a release, and the air-gapped form stays:
+`phantomskill init --offline --scanner-archive <file> --scanner-sha256
+<hex> --model-archive <file> --model-sha256 <hex>` (old `.tar.xz`
+packages from v0.1.3 are still accepted there).
 
-Curated baselines for the starter repositories live in
-`starter/baselines/`. After the first sync you can install them with
-`phantomskill baseline add <skill_id> <file.yaml> --reason "..."` and sync
-again. Baselines only suppress reviewed non-hard findings; they can never
-suppress hard rules.
+The first sync scans every skill, so it takes a while (roughly 20
+seconds per skill; the starter set is 35 skills — expect on the order
+of 10-25 minutes; there is no measured under-10-minute install). Later
+syncs reuse cached verdicts and only rescan what changed. You do not
+need to install Python, Node, or Docker yourself; the scanner bundle
+carries its own isolated runtime and the model bundle carries ONNX
+Runtime — that is not the same as "zero runtime dependencies", and we
+do not claim it.
+
+Curated baselines for the starter repositories ship in the release
+(`phantomskill-baselines-<version>.tar.gz`); `init` stores them verified
+under `baselines/curated/` in the data dir. Installing them per skill
+is still `phantomskill baseline add <skill_id> <file.yaml> --reason
+"..."` followed by `phantomskill sync` (bulk `baseline sync` is
+planned). Baselines only suppress reviewed non-hard findings; they can
+never suppress hard rules.
 
 ## Connect your agent (MCP)
 
@@ -138,7 +176,7 @@ selected skills with `phantom_load`.
 ## CLI overview
 
 ```bash
-phantomskill init --profile developer   # set up data dir, scanner, model, starter repos
+phantomskill init --profile developer   # download+verify scanner/model/baselines, starter repos
 phantomskill repo add <github-url>      # add a skill repository
 phantomskill sync                       # fetch, scan, quarantine or approve
 phantomskill list                       # indexed skills and their status

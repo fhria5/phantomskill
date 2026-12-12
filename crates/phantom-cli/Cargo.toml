@@ -22,3 +22,7 @@ serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
 sha2.workspace = true
+
+[dev-dependencies]
+tar.workspace = true
+flate2.workspace = true

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Bangun paket distribusi terkompresi PhantomSkill + manifest.json berisi
-# SHA-256 terpin. Deterministik: urutan entri terurut, mtime tetap
-# 2026-01-01, uid/gid 0, xz preset 6 (via python lzma, tanpa perlu
-# biner xz/tar GNU — jalan di Linux/macOS/Windows Git Bash).
+# Bangun paket distribusi PhantomSkill + manifest.json berisi SHA-256
+# terpin. Format (keputusan 13 Des 2026): .tar.gz semua Unix (tar bawaan
+# cukup untuk installer), .zip Windows x64. Deterministik: urutan entri
+# terurut, mtime tetap 2026-01-01, uid/gid 0 (via python tarfile/gzip/
+# zipfile — jalan di Linux/macOS/Windows Git Bash). Paket lama .tar.xz
+# v0.1.3 tetap diterima init jalur offline, tapi tidak lagi dihasilkan.
 #
 # Pemakaian lama (tetap didukung, hanya scanner + model):
 #   package-dist.sh <scanner_dir> <model_dir> <ort_lib> [out_dir]
@@ -22,16 +24,25 @@
 #   BINARY_VERSION   versi binary untuk manifest
 #   PYTHON_BIN       interpreter python (default python3, fallback python;
 #                    di runner Windows set PYTHON_BIN=python)
+#   BASELINES_DIR    folder baseline kurasi (default starter/baselines
+#                    bila ada); INCLUDE_BASELINES=0 untuk melewati
+#   BASELINES_VERSION versi paket baselines (default BINARY_VERSION /
+#                    versi workspace)
+#   INSTALLER_DIR    folder install.sh/install.ps1 (default .);
+#                    INCLUDE_INSTALLERS=0 untuk melewati
 #
 # Hasil di out_dir:
-#   phantomskill-<target>.xz            binary mentah ter-xz (Linux/macOS)
+#   phantomskill-<target>.tar.gz        berisi phantomskill (Linux/macOS)
 #   phantomskill-<target>.zip           berisi phantomskill.exe (Windows)
-#   phantomskill-scanner-<ver>-<target>.tar.xz
-#   phantomskill-model-all-MiniLM-L6-v2-quantized-<target>.tar.xz
-#   manifest.json  DIGABUNG: entri target lain yang sudah ada dipertahankan,
-#                  entri (name,target) yang sama diganti hasil terbaru.
-#                  Manifest lama rusak -> gagal keras, tidak ditimpa diam-diam.
-#   SHA256SUMS     untuk semua entri manifest yang filenya ada di out_dir.
+#   phantomskill-scanner-<ver>-<target>.tar.gz | .zip (Windows)
+#   phantomskill-model-all-MiniLM-L6-v2-quantized-<target>.tar.gz | .zip
+#   phantomskill-baselines-<version>.tar.gz  baseline kurasi, target any
+#   install.sh / install.ps1            disalin (checksum di SHA256SUMS,
+#                                       bukan entri manifest paket)
+#   manifest.json  schema phantomskill-manifest/2 + release_tag; DIGABUNG:
+#                  entri target lain dipertahankan, (name,target) sama
+#                  diganti. Manifest lama rusak -> gagal keras.
+#   SHA256SUMS     semua entri manifest yang filenya ada + installer.
 #
 # scanner_dir: folder bundle SkillSpector onedir (berisi executable
 #              `skillspector`, atau `skillspector.exe` di Windows)
@@ -113,54 +124,95 @@ if [ "$ORT_NAME" = libonnxruntime.so ] && command -v strip >/dev/null 2>&1; then
   strip "$WORK/model/$ORT_NAME" 2>/dev/null || true
 fi
 
-SCANNER_FILE="phantomskill-scanner-$SCANNER_VERSION-$TARGET.tar.xz"
-MODEL_FILE="phantomskill-model-all-MiniLM-L6-v2-quantized-$TARGET.tar.xz"
-if [ "$TARGET" = windows-x64 ]; then BINARY_FILE="phantomskill-$TARGET.zip";
-else BINARY_FILE="phantomskill-$TARGET.xz"; fi
+if [ "$TARGET" = windows-x64 ]; then EXT="zip"; else EXT="tar.gz"; fi
+SCANNER_FILE="phantomskill-scanner-$SCANNER_VERSION-$TARGET.$EXT"
+MODEL_FILE="phantomskill-model-all-MiniLM-L6-v2-quantized-$TARGET.$EXT"
+BINARY_FILE="phantomskill-$TARGET.$EXT"
+BASELINES_DIR=${BASELINES_DIR:-starter/baselines}
+INSTALLER_DIR=${INSTALLER_DIR:-.}
 
 # --- Kemas deterministik + gabung manifest (satu proses python).
 "$PYTHON_BIN" - "$OUT" "$TARGET" "$SCANNER_VERSION" \
   "$WORK/scanner" "$SCANNER_FILE" "$WORK/model" "$MODEL_FILE" \
-  "$BINARY_PATH" "$BINARY_FILE" "${BINARY_VERSION:-}" <<'PY'
-import hashlib, json, lzma, os, pathlib, re, sys, tarfile, zipfile
+  "$BINARY_PATH" "$BINARY_FILE" "${BINARY_VERSION:-}" \
+  "$BASELINES_DIR" "${BASELINES_VERSION:-}" "${INCLUDE_BASELINES:-1}" \
+  "$INSTALLER_DIR" "${INCLUDE_INSTALLERS:-1}" <<'PY'
+import gzip, hashlib, io, json, os, pathlib, re, shutil, sys, tarfile, zipfile
 
 (out, target, scanner_ver, scanner_dir, scanner_file,
- model_dir, model_file, binary_path, binary_file, binary_ver) = sys.argv[1:11]
+ model_dir, model_file, binary_path, binary_file, binary_ver,
+ baselines_dir, baselines_ver, include_baselines,
+ installer_dir, include_installers) = sys.argv[1:16]
 out = pathlib.Path(out)
 EPOCH = 1767225600  # 2026-01-01T00:00:00Z
+WINDOWS = target == "windows-x64"
 
-def pack_tar_xz(src_dir, dest):
-    src = pathlib.Path(src_dir)
+def sorted_entries(src):
     entries = []
     for root, dirs, files in os.walk(src):
         dirs.sort()
         for name in dirs + sorted(files):
             entries.append(pathlib.Path(root) / name)
     entries.sort(key=lambda p: p.relative_to(src).as_posix())
-    with lzma.open(dest, "wb", preset=6) as xz:
-        with tarfile.open(fileobj=xz, mode="w", format=tarfile.GNU_FORMAT) as tar:
-            root_info = tarfile.TarInfo("./")
-            root_info.type = tarfile.DIRTYPE
-            root_info.mode = 0o755
-            root_info.mtime = EPOCH
-            tar.addfile(root_info)
-            for path in entries:
-                arc = "./" + path.relative_to(src).as_posix()
-                info = tar.gettarinfo(str(path), arc)
-                info.mtime = EPOCH
-                info.uid = info.gid = 0
-                info.uname = info.gname = ""
-                info.mode = info.mode & 0o777
-                if info.isdir() or info.issym() or info.islnk():
-                    tar.addfile(info)
-                else:
-                    with open(path, "rb") as fh:
-                        tar.addfile(info, fh)
+    return entries
+
+def pack_tar_gz(src_dir, dest):
+    src = pathlib.Path(src_dir)
+    with open(dest, "wb") as raw:
+        with gzip.GzipFile(filename="", mode="wb", compresslevel=9,
+                           fileobj=raw, mtime=EPOCH) as gz:
+            with tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as tar:
+                root_info = tarfile.TarInfo("./")
+                root_info.type = tarfile.DIRTYPE
+                root_info.mode = 0o755
+                root_info.mtime = EPOCH
+                tar.addfile(root_info)
+                for path in sorted_entries(src):
+                    arc = "./" + path.relative_to(src).as_posix()
+                    info = tar.gettarinfo(str(path), arc)
+                    info.mtime = EPOCH
+                    info.uid = info.gid = 0
+                    info.uname = info.gname = ""
+                    info.mode = info.mode & 0o777
+                    if info.isdir() or info.issym() or info.islnk():
+                        tar.addfile(info)
+                    else:
+                        with open(path, "rb") as fh:
+                            tar.addfile(info, fh)
+
+def pack_zip_dir(src_dir, dest):
+    src = pathlib.Path(src_dir)
+    with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED,
+                         compresslevel=9) as zf:
+        for path in sorted_entries(src):
+            rel = path.relative_to(src).as_posix()
+            if path.is_dir() and not path.is_symlink():
+                info = zipfile.ZipInfo(rel + "/", date_time=(2026, 1, 1, 0, 0, 0))
+                info.create_system = 3
+                info.external_attr = 0o755 << 16
+                zf.writestr(info, b"")
+            else:
+                # Symlink di Windows: simpan isi targetnya sebagai file biasa.
+                mode = 0o755 if os.access(path, os.X_OK) else 0o644
+                info = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
+                info.create_system = 3
+                info.external_attr = mode << 16
+                info.compress_type = zipfile.ZIP_DEFLATED
+                zf.writestr(info, path.read_bytes())
+
+def pack_dir(src_dir, dest):
+    if dest.suffix == ".zip":
+        pack_zip_dir(src_dir, dest)
+    else:
+        pack_tar_gz(src_dir, dest)
 
 def pack_binary(src, dest):
+    # Binary selalu di akar paket dengan nama phantomskill[.exe] agar
+    # installer tinggal ekstrak (tar bawaan / Expand-Archive).
+    name = "phantomskill.exe" if WINDOWS else "phantomskill"
     data = pathlib.Path(src).read_bytes()
     if dest.suffix == ".zip":
-        info = zipfile.ZipInfo(pathlib.Path(src).name, date_time=(2026, 1, 1, 0, 0, 0))
+        info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
         info.create_system = 3
         info.external_attr = 0o755 << 16
         info.compress_type = zipfile.ZIP_DEFLATED
@@ -168,54 +220,112 @@ def pack_binary(src, dest):
                              compresslevel=9) as zf:
             zf.writestr(info, data)
     else:
-        dest.write_bytes(lzma.compress(data, preset=6))
+        with open(dest, "wb") as raw:
+            with gzip.GzipFile(filename="", mode="wb", compresslevel=9,
+                               fileobj=raw, mtime=EPOCH) as gz:
+                with tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as tar:
+                    info = tarfile.TarInfo("./" + name)
+                    info.size = len(data)
+                    info.mode = 0o755
+                    info.mtime = EPOCH
+                    info.uid = info.gid = 0
+                    info.uname = info.gname = ""
+                    tar.addfile(info, io.BytesIO(data))
 
-def entry(name, version, file):
+def workspace_version():
+    cargo = pathlib.Path("Cargo.toml")
+    if cargo.is_file():
+        m = re.search(r"\[workspace\.package\][^\[]*?^version\s*=\s*\"([^\"]+)\"",
+                      cargo.read_text(), re.M | re.S)
+        if m:
+            return m.group(1)
+    return ""
+
+def entry(name, version, file, tgt=None):
     p = out / file
-    return {"name": name, "version": version, "target": target, "file": file,
+    return {"name": name, "version": version, "target": tgt or target,
+            "file": file,
             "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
             "size_bytes": p.stat().st_size}
 
-pack_tar_xz(scanner_dir, out / scanner_file)
-pack_tar_xz(model_dir, out / model_file)
+pack_dir(scanner_dir, out / scanner_file)
+pack_dir(model_dir, out / model_file)
 new = [entry("scanner", scanner_ver, scanner_file),
        entry("model", "all-MiniLM-L6-v2-quantized", model_file)]
 if binary_path:
     if not binary_ver:
-        cargo = pathlib.Path("Cargo.toml")
-        m = re.search(r"\[workspace\.package\][^\[]*?^version\s*=\s*\"([^\"]+)\"",
-                      cargo.read_text(), re.M | re.S) if cargo.is_file() else None
-        if not m:
-            sys.exit("BINARY_VERSION kosong dan versi workspace tidak terbaca "
-                     "dari ./Cargo.toml — set BINARY_VERSION eksplisit")
-        binary_ver = m.group(1)
+        binary_ver = workspace_version()
+    if not binary_ver:
+        sys.exit("BINARY_VERSION kosong dan versi workspace tidak terbaca "
+                 "dari ./Cargo.toml — set BINARY_VERSION eksplisit")
     pack_binary(binary_path, out / binary_file)
     new.insert(0, entry("phantomskill", binary_ver, binary_file))
+
+# Paket baselines kurasi: satu untuk semua target (target=any), .tar.gz.
+if include_baselines != "0" and pathlib.Path(baselines_dir).is_dir():
+    if not (pathlib.Path(baselines_dir) / "manifest.toml").is_file():
+        sys.exit(f"folder baselines tanpa manifest.toml: {baselines_dir}")
+    ver = baselines_ver or binary_ver or workspace_version()
+    if not ver:
+        sys.exit("BASELINES_VERSION kosong dan versi tidak terbaca; "
+                 "set BASELINES_VERSION atau INCLUDE_BASELINES=0")
+    baselines_file = f"phantomskill-baselines-{ver}.tar.gz"
+    pack_tar_gz(baselines_dir, out / baselines_file)
+    new.append(entry("baselines", ver, baselines_file, tgt="any"))
+elif include_baselines != "0":
+    print(f"peringatan: folder baselines tidak ada ({baselines_dir}), "
+          "paket baselines dilewati", file=sys.stderr)
+
+# Installer ikut aset rilis; checksum-nya masuk SHA256SUMS, bukan manifest.
+installers = []
+if include_installers != "0":
+    for name in ("install.sh", "install.ps1"):
+        src = pathlib.Path(installer_dir) / name
+        if src.is_file():
+            shutil.copyfile(src, out / name)
+            installers.append(name)
+        else:
+            print(f"peringatan: {src} tidak ada, installer dilewati",
+                  file=sys.stderr)
 
 # Gabung dengan manifest lama: pertahankan target lain, ganti yang sama.
 manifest_path = out / "manifest.json"
 kept = []
+release_tag = f"v{binary_ver}" if binary_ver else None
 if manifest_path.is_file():
     try:
         old = json.loads(manifest_path.read_text())
         kept = [e for e in old["packages"]
                 if (e["name"], e["target"]) not in {(n["name"], n["target"]) for n in new}]
+        release_tag = release_tag or old.get("release_tag")
     except Exception as exc:
         sys.exit(f"manifest lama rusak ({manifest_path}): {exc} — perbaiki/hapus manual, tidak ditimpa")
-order = {"phantomskill": 0, "scanner": 1, "model": 2}
-packages = sorted(kept + new, key=lambda e: (e["target"], order.get(e["name"], 9), e["name"]))
-manifest_path.write_text(json.dumps({"packages": packages}, indent=2) + "\n")
+order = {"phantomskill": 0, "scanner": 1, "model": 2, "baselines": 3}
+packages = sorted(kept + new,
+                  key=lambda e: (e["target"] == "any", e["target"],
+                                 order.get(e["name"], 9), e["name"]))
+manifest = {"schema": "phantomskill-manifest/2", "packages": packages}
+if release_tag:
+    manifest = {"schema": "phantomskill-manifest/2",
+                "release_tag": release_tag, "packages": packages}
+manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
 
 sums = []
 for e in packages:
     if (out / e["file"]).is_file():
-        sums.append(f"{e['sha256']}  {e['file']}")
+        sums.append((e["file"], e["sha256"]))
     else:
         print(f"peringatan: {e['file']} di manifest tapi tidak ada di {out}, "
               "dilewati dari SHA256SUMS", file=sys.stderr)
-(out / "SHA256SUMS").write_text("\n".join(sums) + "\n")
+for name in installers:
+    sums.append((name, hashlib.sha256((out / name).read_bytes()).hexdigest()))
+sums.sort()
+(out / "SHA256SUMS").write_text(
+    "".join(f"{sha}  {file}\n" for file, sha in sums))
 
 for e in new:
     print(e["file"], e["size_bytes"], e["sha256"])
+for name in installers:
+    print(name, (out / name).stat().st_size)
 print("manifest:", len(packages), "entri ->", manifest_path)
 PY

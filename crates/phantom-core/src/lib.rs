@@ -6,6 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub mod dist;
+pub mod download;
+pub mod target;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, BoxError>;
@@ -139,10 +141,23 @@ impl Default for LearningConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-#[derive(Default)]
 pub struct UpdateConfig {
     pub check_on_startup: bool,
     pub auto_update: bool,
+    /// Kanal rilis untuk unduhan init: hanya "stable" (releases/latest).
+    pub release_channel: String,
+    /// Batas absolut ukuran satu paket unduhan init (MiB).
+    pub max_package_mb: u64,
+}
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            check_on_startup: false,
+            auto_update: false,
+            release_channel: "stable".into(),
+            max_package_mb: 256,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,6 +198,12 @@ impl Config {
         }
         if self.routing.max_skills == 0 || self.routing.max_skills > 3 {
             return Err("routing.max_skills harus 1..=3 di MVP".into());
+        }
+        if !(16..=1024).contains(&self.update.max_package_mb) {
+            return Err("update.max_package_mb harus 16..=1024".into());
+        }
+        if self.update.release_channel != "stable" {
+            return Err("update.release_channel hanya \"stable\" yang didukung".into());
         }
         Ok(())
     }
@@ -284,6 +305,14 @@ impl Layout {
     pub fn baselines(&self) -> PathBuf {
         self.root.join("baselines")
     }
+    /// Paket rilis terunduh terverifikasi (staging/downloads).
+    pub fn downloads(&self) -> PathBuf {
+        self.staging().join("downloads")
+    }
+    /// Baseline kurasi dari paket rilis (dipasang penuh oleh baseline sync, PR3).
+    pub fn curated_baselines(&self) -> PathBuf {
+        self.baselines().join("curated")
+    }
     pub fn logs(&self) -> PathBuf {
         self.root.join("logs")
     }
@@ -297,6 +326,7 @@ impl Layout {
             self.models(),
             self.osv(),
             self.baselines(),
+            self.downloads(),
             self.logs(),
         ] {
             fs::create_dir_all(&d)?;
@@ -464,6 +494,10 @@ mod tests {
         let mut c = Config::default();
         c.security.scanner = "none".into();
         assert!(c.validate().is_err());
+        let mut c = Config::default();
+        c.update.max_package_mb = 8;
+        assert!(c.validate().is_err());
+        assert_eq!(Config::default().update.max_package_mb, 256);
     }
     #[test]
     fn slug_and_repo_slug() {
