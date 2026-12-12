@@ -2582,6 +2582,7 @@ version = "0.1.2"
 dependencies = [
  "phantom-core",
  "phantom-embed",
+ "phantom-index",
  "phantom-route",
  "phantom-store",
  "rmcp",

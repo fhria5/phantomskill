@@ -9,6 +9,7 @@ phantom-core.workspace = true
 phantom-store.workspace = true
 phantom-route.workspace = true
 phantom-embed.workspace = true
+phantom-index.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rmcp = { version = "=3.13.0", features = ["server", "macros", "transport-io"] }

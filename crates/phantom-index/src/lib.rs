@@ -20,6 +20,8 @@ pub struct SkillMeta {
     pub symlink_escape: bool,
     pub tags: Vec<String>,
     pub triggers: Vec<String>,
+    /// Frasa kemampuan dari judul/bagian isi SKILL.md (indeks routing).
+    pub capabilities: Vec<String>,
     pub frontmatter: BTreeMap<String, String>,
 }
 
@@ -191,8 +193,130 @@ pub fn parse_skill(repo_root: &Path, skill_dir: &Path) -> Result<SkillMeta> {
         symlink_escape,
         tags,
         triggers,
+        capabilities: extract_capabilities(body),
         frontmatter: fm,
     })
+}
+
+const GENERIC_HEADINGS: &[&str] = &[
+    "setup",
+    "prerequisites",
+    "overview",
+    "installation",
+    "install",
+    "usage",
+    "examples",
+    "example",
+    "notes",
+    "note",
+    "known pitfalls",
+    "pitfalls",
+    "quick reference",
+    "reference",
+    "tool discovery",
+    "core workflow pattern",
+    "core workflows",
+    "workflows",
+    "workflow",
+    "introduction",
+    "getting started",
+    "configuration",
+    "requirements",
+    "features",
+    "capabilities",
+    "when to use",
+    "how to use",
+    "instructions",
+    "guidelines",
+    "best practices",
+    "tips",
+    "troubleshooting",
+    "faq",
+    "license",
+    "contributing",
+    "resources",
+    "supporting files",
+    "files",
+    "scripts",
+    "tools",
+    "available tools",
+    "step 1",
+    "step 2",
+    "step 3",
+    "step 4",
+    "step 5",
+    "discover available tools",
+    "check connection",
+    "execute tools",
+    "common patterns",
+    "multi-step workflows",
+    "search before action",
+    "pagination",
+    "error handling",
+    "batch operations",
+    "common rationalizations",
+    "when to use this skill",
+    "quick start",
+    "red flags",
+    "the process",
+    "common tasks",
+    "common mistakes",
+    "common pitfall",
+    "reference files",
+];
+
+/// Frasa kemampuan dari isi SKILL.md: judul bagian spesifik + baris
+/// "Use when/for/to ..." di badan. Judul generik (Setup, Usage, dst)
+/// dibuang karena tidak membedakan skill. Maks 12 frasa, deterministik.
+/// Ini sinyal fungsi untuk skill bernama layanan yang deskripsinya generik.
+pub fn extract_capabilities(body: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let push = |phrase: &str, out: &mut Vec<String>| {
+        let clean = phrase
+            .trim()
+            .trim_matches(['#', '*', '`', ':', '-', ' '])
+            .to_lowercase();
+        let clean: String = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+        let clean = match clean.split_once(": ") {
+            Some((head, rest))
+                if head.starts_with("step ") && head[5..].chars().all(|c| c.is_ascii_digit()) =>
+            {
+                rest.to_string()
+            }
+            _ => clean,
+        };
+        if clean.len() >= 8
+            && clean.len() <= 90
+            && !GENERIC_HEADINGS.contains(&clean.as_str())
+            && !out.contains(&clean)
+        {
+            out.push(clean);
+        }
+    };
+    let mut in_code = false;
+    for line in body.lines() {
+        if out.len() >= 12 {
+            break;
+        }
+        let t = line.trim();
+        if t.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            continue;
+        }
+        if let Some(h) = t.strip_prefix("### ").or_else(|| t.strip_prefix("## ")) {
+            // Buang penomoran awal "1. Run an Actor" -> "run an actor".
+            let h = h.trim();
+            let h = match h.split_once(". ") {
+                Some((num, rest)) if num.chars().all(|c| c.is_ascii_digit()) => rest,
+                _ => h,
+            };
+            push(h, &mut out);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -221,6 +345,12 @@ mod tests {
         assert_eq!(meta.tags, vec!["ui", "web"]);
         assert!(!meta.metadata_incomplete);
         fs::remove_dir_all(&base).ok();
+    }
+    #[test]
+    fn capabilities_skip_generic_headings() {
+        let body = "## Setup\n\nx\n\n## Extract Text from Scanned PDFs\n\ny\n\n### Step 1: Discover Available Tools\n\nz\n\n### 2. Run an Actor\n";
+        let caps = extract_capabilities(body);
+        assert_eq!(caps, vec!["extract text from scanned pdfs", "run an actor"]);
     }
     #[test]
     fn parse_without_frontmatter_toleran() {

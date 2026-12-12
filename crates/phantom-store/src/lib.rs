@@ -82,6 +82,7 @@ CREATE INDEX IF NOT EXISTS idx_skills_status ON skills(status);
 CREATE INDEX IF NOT EXISTS idx_skills_repo ON skills(repo_id);
 CREATE TABLE IF NOT EXISTS skill_tags (skill_id TEXT, tag TEXT, PRIMARY KEY (skill_id, tag));
 CREATE TABLE IF NOT EXISTS skill_triggers (skill_id TEXT, trigger_text TEXT, weight REAL, PRIMARY KEY (skill_id, trigger_text));
+CREATE TABLE IF NOT EXISTS skill_capabilities (skill_id TEXT, capability TEXT, PRIMARY KEY (skill_id, capability));
 CREATE TABLE IF NOT EXISTS skill_embeddings (
   skill_id TEXT PRIMARY KEY REFERENCES skills(id),
   model TEXT NOT NULL, dim INTEGER NOT NULL, vector BLOB NOT NULL
@@ -485,6 +486,33 @@ impl Store {
         )?;
         let rows = stmt.query_map(params![skill_id], |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+    pub fn set_skill_capabilities(&self, skill_id: &str, caps: &[String]) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM skill_capabilities WHERE skill_id=?1",
+            params![skill_id],
+        )?;
+        for c in caps {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO skill_capabilities(skill_id,capability) VALUES(?1,?2)",
+                params![skill_id, c],
+            )?;
+        }
+        Ok(())
+    }
+    pub fn all_skill_capabilities(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT skill_id,capability FROM skill_capabilities ORDER BY skill_id,capability",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for row in rows {
+            let (id, c) = row?;
+            out.entry(id).or_default().push(c);
+        }
+        Ok(out)
     }
     pub fn set_skill_index(
         &self,

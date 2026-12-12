@@ -13,6 +13,8 @@ pub struct Candidate {
     pub description: String,
     pub tags: Vec<String>,
     pub triggers: Vec<String>,
+    /// Frasa kemampuan dari isi SKILL.md (judul bagian spesifik).
+    pub capabilities: Vec<String>,
     pub est_tokens: usize,
     pub metadata_incomplete: bool,
     pub source_repo: String,
@@ -291,6 +293,83 @@ const ID_EN: &[(&str, &[&str])] = &[
     ("akses", &["access", "accessibility"]),
     ("pengguna", &["user", "users"]),
     ("pengalaman", &["experience", "ux"]),
+    // Kosakata teknis/kerja umum (diagnosis eval kebutuhan murni 12 Des 2026:
+    // miss ID didominasi kata umum yang belum ada di kamus, bukan nama layanan).
+    ("pindaian", &["scanned", "scan", "pdf"]),
+    ("teks", &["text"]),
+    ("peramban", &["browser", "web"]),
+    ("sungguhan", &["real", "actual"]),
+    ("tangkapan", &["screenshot", "capture"]),
+    ("layar", &["screen", "screenshot"]),
+    ("pembayaran", &["payment", "checkout", "billing"]),
+    ("proposal", &["proposal", "document"]),
+    ("teknis", &["technical"]),
+    ("bersama", &["together", "coauthoring", "collaborative"]),
+    ("argumen", &["argument", "structure"]),
+    ("bagian", &["section", "part"]),
+    ("jalankan", &["execute", "run", "executing"]),
+    ("pelaksanaan", &["execution", "implementation", "executing"]),
+    ("tertulis", &["written", "plan"]),
+    ("titik", &["checkpoint", "point"]),
+    ("umpan", &["feedback"]),
+    ("balik", &["feedback", "review"]),
+    ("menilai", &["evaluate", "assess", "review"]),
+    ("memutuskan", &["decide", "decision"]),
+    ("diubah", &["change", "changes"]),
+    ("mengklaim", &["claim", "claiming"]),
+    ("pemeriksaan", &["check", "verification", "checks"]),
+    ("tunjukkan", &["show", "evidence"]),
+    ("ruang", &["workspace", "space"]),
+    ("ruangan", &["room", "indoor"]),
+    ("terpisah", &["isolated", "separate", "worktree"]),
+    ("mengganggu", &["touching", "disturb"]),
+    ("salinan", &["checkout", "copy"]),
+    (
+        "penyelidikan",
+        &["investigation", "investigations", "debugging"],
+    ),
+    ("berdiri", &["independent"]),
+    ("sendiri", &["independent", "own"]),
+    ("pesaing", &["competitor", "competitors", "competitive"]),
+    ("kampanye", &["campaign", "campaigns"]),
+    ("iklan", &["ads", "advertising", "ad"]),
+    ("kelola", &["manage", "management", "operations"]),
+    ("repositori", &["repository", "repositories"]),
+    ("citra", &["image", "images"]),
+    ("kontainer", &["container", "docker"]),
+    ("alur", &["pipeline", "workflow", "flow"]),
+    ("rekrutmen", &["recruiting", "recruitment", "hiring"]),
+    ("kandidat", &["candidate", "candidates"]),
+    ("lowongan", &["job", "postings", "opportunities"]),
+    ("pemasaran", &["marketing"]),
+    ("segmen", &["segment", "segmentation"]),
+    ("analisis", &["analytics", "analysis", "analyze"]),
+    ("lacak", &["track", "tracking"]),
+    ("transaksi", &["transactions", "transaction"]),
+    ("kartu", &["card"]),
+    ("perusahaan", &["corporate", "company"]),
+    ("penggantian", &["reimbursements", "reimbursement"]),
+    ("pengeluaran", &["expenses", "expense"]),
+    ("karyawan", &["employee", "employees"]),
+    ("stiker", &["gif", "sticker", "animated"]),
+    ("rekan", &["coworkers", "team", "colleagues"]),
+    ("bug", &["bug", "debugging"]),
+    ("kumpulkan", &["collect", "scraping", "extract"]),
+    ("daftar", &["listings", "list", "enroll"]),
+    ("kumpulan", &["dataset", "collection"]),
+    ("simpan", &["save", "store"]),
+    ("tahap", &["stage", "stages", "pipeline"]),
+    ("membersihkan", &["clean", "cleanup"]),
+    ("menggabungkannya", &["merge", "integrate", "finishing"]),
+    ("kebutuhannya", &["requirements"]),
+    ("diterima", &["received", "receiving"]),
+    ("buktinya", &["evidence"]),
+    ("sekarang", &["current"]),
+    ("spesifikasi", &["specification", "spec"]),
+    ("rinci", &["detailed", "detail"]),
+    ("mengkode", &["coding", "code"]),
+    ("fiturnya", &["feature"]),
+    ("pengujiannya", &["testing", "tests"]),
 ];
 
 pub fn tokenize(text: &str) -> Vec<String> {
@@ -301,19 +380,85 @@ pub fn tokenize(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Token tugas + padanan Inggris untuk kata Indonesia yang dikenal.
-pub fn expand_task_tokens(task: &str) -> BTreeSet<String> {
-    let mut out: BTreeSet<String> = tokenize(task).into_iter().collect();
-    for tok in tokenize(task) {
-        for (id, ens) in ID_EN {
-            if tok == *id {
-                for e in *ens {
-                    out.insert(e.to_string());
+/// Bentuk dasar kasar kata Indonesia: lepas akhiran -nya/-kan/-an/-i dan
+/// awalan me-/meng-/mem-/men-/ber-/ter-/pe-/peng-/pem-/pen-/di-/ke-/se-.
+/// Hanya untuk pencarian kamus jembatan, bukan stemming linguistik penuh.
+fn id_stems(tok: &str) -> Vec<String> {
+    let mut forms = vec![tok.to_string()];
+    let base = tok;
+    for suf in ["nya", "kan", "an", "i"] {
+        if let Some(b) = base.strip_suffix(suf) {
+            if b.len() >= 3 {
+                forms.push(b.to_string());
+                break;
+            }
+        }
+    }
+    for form in forms.clone() {
+        for pre in [
+            "meng", "peng", "mem", "pem", "men", "pen", "me", "ber", "ter", "pe", "di", "ke", "se",
+        ] {
+            if let Some(b) = form.strip_prefix(pre) {
+                if b.len() >= 3 {
+                    forms.push(b.to_string());
+                    // meN- menelan konsonan awal: menulis->tulis, memakai->pakai.
+                    for c in ["t", "p", "s", "k"] {
+                        forms.push(format!("{c}{b}"));
+                    }
                 }
             }
         }
     }
+    forms.sort();
+    forms.dedup();
+    forms
+}
+
+fn id_en_lookup(tok: &str) -> Vec<&'static str> {
+    // Kecocokan persis menang atas stemming: ruangan (room) bukan
+    // ruang (workspace), walau bentuk dasarnya sama.
+    for (id, ens) in ID_EN {
+        if tok == *id {
+            return ens.to_vec();
+        }
+    }
+    let stems = id_stems(tok);
+    let mut out = Vec::new();
+    for (id, ens) in ID_EN {
+        if stems.iter().any(|f| f == id) {
+            out.extend(ens.iter().copied());
+        }
+    }
     out
+}
+
+/// Token tugas + padanan Inggris untuk kata Indonesia yang dikenal.
+pub fn expand_task_tokens(task: &str) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = tokenize(task).into_iter().collect();
+    for tok in tokenize(task) {
+        for e in id_en_lookup(&tok) {
+            out.insert(e.to_string());
+        }
+    }
+    out
+}
+
+/// Tugas diterjemahkan kata demi kata (urutan dipertahankan) untuk embedding:
+/// daftar token alfabetis mengencerkan makna bagi model kecil.
+fn translated_task(task: &str) -> String {
+    task.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.len() >= 2)
+        .map(|t| {
+            let ens = id_en_lookup(t);
+            if ens.is_empty() {
+                t.to_string()
+            } else {
+                ens.join(" ")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Teks untuk embedding tugas: tugas asli + padanan Inggris (jembatan ID).
@@ -323,9 +468,9 @@ pub fn embedding_task_text(
     profile: Option<&ProjectProfile>,
 ) -> String {
     let mut parts = vec![task.to_string()];
-    let expanded: Vec<String> = expand_task_tokens(task).into_iter().collect();
-    if !expanded.is_empty() {
-        parts.push(expanded.join(" "));
+    let translated = translated_task(task);
+    if translated != task.to_lowercase() {
+        parts.push(translated);
     }
     if let Some(h) = hint {
         if !h.trim().is_empty() {
@@ -464,6 +609,22 @@ fn layer_scores(task: &str, task_tokens: &BTreeSet<String>, c: &Candidate) -> La
             }
         }
     }
+    for cap in &c.capabilities {
+        let cap_tokens: Vec<String> = tokenize(cap);
+        if cap_tokens.len() >= 2 {
+            let hit = cap_tokens
+                .iter()
+                .filter(|x| task_tokens.contains(*x))
+                .count();
+            let ratio = hit as f64 / cap_tokens.len() as f64;
+            if ratio >= 0.6 && hit >= 2 {
+                trigger = trigger.max(0.45 + 0.40 * ratio);
+                if matched.len() < 3 {
+                    matched.push(format!("kemampuan \"{cap}\""));
+                }
+            }
+        }
+    }
     let ntoks = name_tokens(&c.name);
     if !ntoks.is_empty() {
         let hit: Vec<&String> = ntoks.iter().filter(|x| task_tokens.contains(*x)).collect();
@@ -500,6 +661,11 @@ fn layer_scores(task: &str, task_tokens: &BTreeSet<String>, c: &Candidate) -> La
     }
     for t in tokenize(&c.description) {
         *weights.entry(t).or_default() += 1.0;
+    }
+    for cap in &c.capabilities {
+        for t in tokenize(cap) {
+            *weights.entry(t).or_default() += 1.5;
+        }
     }
     let total: f64 = weights.values().sum();
     let hit_weight: f64 = weights
@@ -957,6 +1123,7 @@ mod tests {
             description: desc.into(),
             tags: derive_tags(name, desc, &[]),
             triggers: derive_triggers(name, desc, &[]),
+            capabilities: Vec::new(),
             est_tokens: tokens,
             metadata_incomplete: false,
             source_repo: "test/repo".into(),
@@ -1003,6 +1170,17 @@ mod tests {
             Some("r/frontend-design")
         );
         assert_eq!(out.embedding, "unavailable");
+    }
+    #[test]
+    fn indonesia_affixes_reach_bridge_dictionary() {
+        // pemeriksaannya -> periksa/pemeriksaan; mengklaim -> klaim.
+        let toks = expand_task_tokens("tunjukkan buktinya sebelum mengklaim pemeriksaannya");
+        assert!(toks.contains("evidence"));
+        assert!(toks.contains("claim"));
+        assert!(toks.contains("verification"));
+        let text = embedding_task_text("gabungkan dokumen pindaian", None, None);
+        assert!(text.contains("merge"), "{text}");
+        assert!(text.contains("scanned"), "{text}");
     }
     #[test]
     fn no_match_not_forced() {

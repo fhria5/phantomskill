@@ -662,6 +662,8 @@ fn sync_repo(ctx: &Ctx, repo_in: &phantom_store::Repo) -> Result<serde_json::Val
             &meta.tags,
             &meta.triggers,
         )?;
+        ctx.store
+            .set_skill_capabilities(skill_id, &meta.capabilities)?;
     }
     let removed = ctx.store.mark_removed_upstream(repo.id, &seen_ids)?;
     ctx.store.mark_repo_synced(&repo.slug, &commit, "ok")?;

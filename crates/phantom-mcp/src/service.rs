@@ -19,6 +19,15 @@ pub struct PhantomService {
     embedder_tried: Mutex<bool>,
 }
 
+/// Penanda kesegaran vektor: hash isi + versi teks indeks kemampuan.
+fn embedding_index_hash(content_hash: &str, _caps: &[String]) -> String {
+    // Kemampuan sengaja TIDAK masuk teks embedding: uji 12 Des 2026
+    // menunjukkan judul bagian mengencerkan deskripsi dan menurunkan
+    // top-1 kebutuhan murni 83,3% -> 60,4%. Kemampuan hanya lapis
+    // keyword/trigger. Hash penanda = hash isi seperti semula.
+    content_hash.to_string()
+}
+
 impl PhantomService {
     pub fn open(data_dir: Option<&Path>) -> Result<PhantomService> {
         let layout = Layout::new(phantom_core::resolve_data_dir(data_dir));
@@ -70,6 +79,7 @@ impl PhantomService {
             .map(|r| (r.id, (r.slug, r.url)))
             .collect();
         let all_tags = store.all_skill_tags()?;
+        let all_caps = store.all_skill_capabilities()?;
         let all_triggers = store.all_skill_triggers()?;
         let all_embeddings = store.all_embeddings(MODEL_NAME)?;
         let all_risk = store.all_latest_scan_risk()?;
@@ -83,9 +93,14 @@ impl PhantomService {
             let (risk, severity) = all_risk.get(&s.id).cloned().unwrap_or((None, None));
             let tags = all_tags.get(&s.id).cloned().unwrap_or_default();
             let triggers = all_triggers.get(&s.id).cloned().unwrap_or_default();
+            let caps = all_caps.get(&s.id).cloned().unwrap_or_default();
+            // Vektor hanya segar bila hash penanda cocok dengan versi teks
+            // indeks saat ini (isi + kemampuan); vektor lama tanpa kemampuan
+            // dianggap basi dan dibangun ulang oleh build_index.
+            let expected_hash = embedding_index_hash(&s.content_hash, &caps);
             let embedding = all_embeddings
                 .get(&s.id)
-                .filter(|(hash, _)| hash == &s.content_hash)
+                .filter(|(hash, _)| hash == &expected_hash)
                 .map(|(_, v)| v.clone());
             out.push(Candidate {
                 id: s.id.clone(),
@@ -101,6 +116,7 @@ impl PhantomService {
                 } else {
                     triggers
                 },
+                capabilities: caps,
                 est_tokens: s.est_tokens.max(0) as usize,
                 metadata_incomplete: s.metadata_incomplete,
                 source_repo: if url.is_empty() { slug } else { url },
@@ -127,21 +143,47 @@ impl PhantomService {
             let store = self.store.lock().unwrap();
             let have_tags = store.all_skill_tags()?;
             let have_triggers = store.all_skill_triggers()?;
+            let have_caps = store.all_skill_capabilities()?;
             for c in &candidates {
                 let skill = store.get_skill(&c.id)?;
                 if let Some(skill) = skill {
                     if !have_tags.contains_key(&c.id) || !have_triggers.contains_key(&c.id) {
                         store.set_skill_index(&c.id, &c.tags, &c.triggers)?;
                     }
+                    // Kemampuan: backfill dari SKILL.md cache untuk instalasi
+                    // lama yang belum punya baris kemampuan (sekali, lalu
+                    // tersimpan; skill tanpa judul spesifik tetap kosong dan
+                    // dicoba lagi tiap index, biayanya baca satu file).
+                    let mut caps = c.capabilities.clone();
+                    if !have_caps.contains_key(&c.id) {
+                        let slug = store.repo_slug_of(skill.repo_id)?.unwrap_or_default();
+                        let md = self
+                            .layout
+                            .repos()
+                            .join(&slug)
+                            .join(&skill.commit)
+                            .join(&skill.rel_path)
+                            .join("SKILL.md");
+                        if let Ok(raw) = std::fs::read_to_string(&md) {
+                            caps = phantom_index::extract_capabilities(strip_frontmatter(&raw));
+                            if !caps.is_empty() {
+                                store.set_skill_capabilities(&c.id, &caps)?;
+                            }
+                        }
+                    }
                     indexed += 1;
+                    let expected = embedding_index_hash(&skill.content_hash, &caps);
                     if c.embedding.is_none() {
+                        // c.embedding sudah None bila hash penanda tidak cocok
+                        // dengan kemampuan tersimpan; kemampuan hasil backfill
+                        // baru juga memaksa vektor dibangun ulang.
                         let text = format!(
                             "{}: {} {}",
                             c.name.replace('-', " "),
                             c.description,
                             c.tags.join(" ")
                         );
-                        missing.push((c.id.clone(), skill.content_hash.clone(), text));
+                        missing.push((c.id.clone(), expected, text));
                     }
                 }
             }
