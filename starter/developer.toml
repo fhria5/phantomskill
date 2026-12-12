@@ -1,3 +1,4 @@
+# Cermin konstanta STARTER_DEVELOPER di kode + manifest baseline; pin naik hanya lewat rilis baru sesudah tinjauan baseline ulang.
 # Starter developer — daftar alamat repo kurasi, BUKAN bundel skill.
 # Skill diambil dari GitHub saat sync dan wajib lolos gerbang keamanan.
 profile = "developer"
@@ -5,7 +6,9 @@ profile = "developer"
 [[repos]]
 slug = "anthropics-skills"
 url = "https://github.com/anthropics/skills"
+pin = "c82f95bc9d46711013adb11f692bcd915f559ce0"
 
 [[repos]]
 slug = "obra-superpowers"
 url = "https://github.com/obra/superpowers"
+pin = "22f0b463e7a5e579904dd6211a520321035526f7"
