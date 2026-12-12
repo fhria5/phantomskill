@@ -106,3 +106,38 @@ pemetaan skill_id, ekspektasi karantina tanpa baseline, dan
   Claude Code/OpenCode/Cursor/Hermes, install orang baru, sync
   starter terpin ujung ke ujung, false positive <10% (23,5% sesudah
   baseline; keputusan pelonggaran di pemilik).
+
+## Rilis v0.1.1 (12 Des 2026, perintah pemilik 22:11 WITA)
+
+Versi dinaikkan 0.1.1 (binary `--version` terbukti), CI hijau, tag
+`v0.1.1`, workflow rilis run 48984541206 hijau 4 target + agregasi.
+Artefak diunduh dan diverifikasi lokal: 12/12 paket `sha256sum -c` OK.
+GitHub Release https://github.com/fhria5/phantomskill/releases/tag/v0.1.1
+dengan 14 aset (12 paket + manifest.json + SHA256SUMS), digest cocok.
+
+| Target | Total 3 paket (byte) |
+|---|---:|
+| linux-x64 | 78.796.948 |
+| linux-arm64 | 72.752.380 |
+| macos-arm64 | 58.881.788 |
+| windows-x64 | 62.418.358 |
+
+Uji mesin bersih v0.1.1 (run 48985930273, diulang 48986469015 dengan
+diagnosis): linux-x64 ✅, linux-arm64 ✅, macos-arm64 ✅ penuh.
+**windows-x64 ❌ di sync**: `init` sekarang hijau (bug `.exe` beres),
+tetapi semua 36 skill dikarantina karena pemindai exit 2 tanpa
+laporan. Akar masalah terbukti workflow diagnosis
+48986777696: SkillSpector menolak `--output` di Windows
+("Safe file output is unsupported on this platform", menyuruh
+menangkap stdout). Jadi **v0.1.1 Windows init jalan, sync rusak**;
+catatan rilis sudah diberi peringatan.
+
+Perbaikan di `main` (belum dirilis): laporan JSON ditangkap dari
+stdout di semua OS dan ditulis sendiri, stderr pemindai masuk alasan
+karantina, path verbatim `\\?\` dilepas, variabel sistem Windows
+diteruskan. Workflow diagnosis 48986951044 membuktikan bundle
+pemindai Windows menghasilkan laporan JSON via stdout (exit 0,
+13.222 byte) di environment penuh maupun bersih. Tes workspace
+lolos. **Perlu v0.1.2** untuk mengirim perbaikan ini; belum ditag,
+menunggu pemilik. Uji mesin bersih Windows baru bisa hijau sesudah
+v0.1.2 terbit.
