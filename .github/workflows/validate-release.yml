@@ -1,0 +1,107 @@
+# Uji mesin bersih: unduh aset rilis terbit di runner bersih per target,
+# verifikasi checksum, init, doctor, route no_match, lalu sync repo
+# fixture lokal kecil + route benar. Manual saja (workflow_dispatch).
+name: Validate release (clean machine)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag rilis yang diuji"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: read
+
+jobs:
+  clean:
+    name: clean (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-latest
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: macos-arm64
+            runner: macos-latest
+          - target: windows-x64
+            runner: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TARGET: ${{ matrix.target }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Unduh aset rilis
+        run: |
+          mkdir -p dl && cd dl
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "*$TARGET*" --pattern manifest.json --pattern SHA256SUMS
+          ls -la
+
+      - name: Verifikasi SHA256SUMS (paket target ini)
+        working-directory: dl
+        run: |
+          grep "$TARGET" SHA256SUMS > sums.txt
+          cat sums.txt
+          if command -v sha256sum >/dev/null; then sha256sum -c sums.txt;
+          else shasum -a 256 -c sums.txt; fi
+
+      - name: Ekstrak binary + init + doctor + route no_match
+        run: |
+          cd dl
+          if [ "$TARGET" = "windows-x64" ]; then
+            unzip -o "phantomskill-$TARGET.zip"
+            BIN=./phantomskill.exe
+          else
+            xz -dk "phantomskill-$TARGET.xz"
+            mv "phantomskill-$TARGET" phantomskill
+            chmod +x phantomskill
+            BIN=./phantomskill
+          fi
+          "$BIN" --version
+          read SCANNER SCANNER_SHA MODEL MODEL_SHA <<<"$(python3 - "$TARGET" <<'PY'
+          import json,sys
+          pkgs=json.load(open("manifest.json"))["packages"]
+          def pick(name):
+              p=[x for x in pkgs if x["name"]==name and x["target"]==sys.argv[1]][0]
+              return p["file"],p["sha256"]
+          s,ss=pick("scanner"); m,ms=pick("model")
+          print(s,ss,m,ms)
+          PY
+          )"
+          export PHANTOMSKILL_HOME="$PWD/data"
+          time "$BIN" --json init --profile developer \
+            --scanner-archive "$SCANNER" --scanner-sha256 "$SCANNER_SHA" \
+            --model-archive "$MODEL" --model-sha256 "$MODEL_SHA"
+          "$BIN" --json doctor | tee doctor.json
+          "$BIN" --json route "Build a landing page for a coffee shop" | tee route-before.json
+          grep -q no_match route-before.json
+
+      - name: Sync fixture lokal kecil + route benar
+        run: |
+          cd dl
+          if [ "$TARGET" = "windows-x64" ]; then BIN=./phantomskill.exe; else BIN=./phantomskill; fi
+          export PHANTOMSKILL_HOME="$PWD/data"
+          mkdir -p fixture/coffee-landing
+          cat > fixture/coffee-landing/SKILL.md <<'EOF'
+          ---
+          name: coffee-landing
+          description: Build a landing page for a coffee shop with menu, hours, and location sections.
+          ---
+          # Coffee Landing
+          Create a landing page for a coffee shop: hero, menu, opening hours, location.
+          EOF
+          "$BIN" --json repo add "$PWD/fixture"
+          time "$BIN" --json sync | tee sync.json
+          "$BIN" --json index
+          "$BIN" --json route "Build a landing page for a coffee shop" | tee route-after.json
+          grep -q coffee-landing route-after.json
+          "$BIN" --json doctor
