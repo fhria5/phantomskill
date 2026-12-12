@@ -1,0 +1,62 @@
+# Diagnosis: bundle pemindai Windows di bawah environment bersih.
+name: Windows scanner env diagnosis
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Unduh bundle pemindai v0.1.1 + fixture
+        run: |
+          mkdir -p dl fixture/coffee-landing && cd dl
+          gh release download v0.1.1 --repo "$GITHUB_REPOSITORY" \
+            --pattern "*scanner*windows-x64*"
+          cd ..
+          cat > fixture/coffee-landing/SKILL.md <<'EOF'
+          ---
+          name: coffee-landing
+          description: Build a landing page for a coffee shop.
+          ---
+          # Coffee Landing
+          Hero, menu, opening hours, location.
+          EOF
+          mkdir -p scanner osv
+          tar -xJf dl/phantomskill-scanner-2.13.9-windows-x64.tar.xz -C scanner
+          find scanner -maxdepth 2 -name "skillspector*"
+      - name: Pindai dengan environment penuh
+        run: |
+          EXE=$(find scanner -name skillspector.exe | head -1)
+          echo "EXE=$EXE"
+          SKILLSPECTOR_OSV_DB_PATH="$PWD/osv" "$EXE" scan fixture/coffee-landing \
+            --no-llm --format json --output full.json; echo "exit=$?"
+          ls -la full.json || true
+      - name: Pindai dengan env bersih PATH saja (reproduksi v0.1.1)
+        run: |
+          EXE=$(find scanner -name skillspector.exe | head -1)
+          env -i PATH="$PATH" SKILLSPECTOR_OSV_DB_PATH="$PWD/osv" \
+            "$EXE" scan fixture/coffee-landing \
+            --no-llm --format json --output clean.json; echo "exit=$?"
+          ls -la clean.json || true
+      - name: Pindai env bersih + variabel sistem Windows (perbaikan)
+        run: |
+          EXE=$(find scanner -name skillspector.exe | head -1)
+          env -i PATH="$PATH" SYSTEMROOT="$SYSTEMROOT" WINDIR="$WINDIR" \
+            TEMP="$TEMP" TMP="$TMP" USERPROFILE="$USERPROFILE" \
+            APPDATA="$APPDATA" LOCALAPPDATA="$LOCALAPPDATA" \
+            PATHEXT="$PATHEXT" COMSPEC="$COMSPEC" \
+            NUMBER_OF_PROCESSORS="$NUMBER_OF_PROCESSORS" \
+            PROCESSOR_ARCHITECTURE="$PROCESSOR_ARCHITECTURE" \
+            SKILLSPECTOR_OSV_DB_PATH="$PWD/osv" \
+            "$EXE" scan fixture/coffee-landing \
+            --no-llm --format json --output fixed.json; echo "exit=$?"
+          ls -la fixed.json && head -c 400 fixed.json

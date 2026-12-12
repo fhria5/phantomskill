@@ -347,6 +347,18 @@ pub struct SkillSpectorScanner {
     pub osv_lookup_online: bool,
 }
 
+/// Lepas awalan verbatim Windows `\\?\` (dan `\\?\UNC\`) dari path.
+fn de_verbatim(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        p.to_path_buf()
+    }
+}
+
 impl SkillSpectorScanner {
     /// Jalankan `skillspector scan <dir> --no-llm --format json`.
     /// SKILLSPECTOR_OSV_DB_PATH selalu diset kecuali osv_lookup online eksplisit.
@@ -390,28 +402,52 @@ impl SkillSpectorScanner {
         if let Some(parent) = report_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let mut cmd = Command::new(&self.executable);
+        // Path verbatim Windows (\\?\) dari canonicalize() ditolak sebagian
+        // perkakas Python/PyInstaller; kirim bentuk biasa ke pemindai.
+        let exe = de_verbatim(&self.executable);
+        let skill_dir = de_verbatim(skill_dir);
+        let report_path = de_verbatim(report_path);
+        let report_path = report_path.as_path();
+        let mut cmd = Command::new(&exe);
         cmd.arg("scan")
-            .arg(skill_dir)
+            .arg(&skill_dir)
             .arg("--no-llm")
             .arg("--format")
             .arg("json")
             .arg("--output")
             .arg(report_path);
         if let Some(b) = baseline {
-            cmd.arg("--baseline").arg(b).arg("--show-suppressed");
+            cmd.arg("--baseline")
+                .arg(de_verbatim(b))
+                .arg("--show-suppressed");
         }
         // Environment dibersihkan: tanpa kunci API pengguna diteruskan.
+        // Variabel sistem Windows wajib diteruskan: bundle PyInstaller
+        // gagal jalan (exit 2, tanpa laporan) bila SYSTEMROOT/TEMP/dll
+        // hilang — terbukti uji mesin bersih Windows v0.1.1.
         cmd.env_clear();
-        if let Ok(path) = std::env::var("PATH") {
-            cmd.env("PATH", path);
-        }
-        if let Ok(home) = std::env::var("HOME") {
-            cmd.env("HOME", home);
+        for key in [
+            "PATH",
+            "HOME",
+            "SYSTEMROOT",
+            "WINDIR",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "PATHEXT",
+            "COMSPEC",
+            "NUMBER_OF_PROCESSORS",
+            "PROCESSOR_ARCHITECTURE",
+        ] {
+            if let Ok(v) = std::env::var(key) {
+                cmd.env(key, v);
+            }
         }
         if !self.osv_lookup_online {
             let _ = fs::create_dir_all(&self.osv_dir);
-            cmd.env("SKILLSPECTOR_OSV_DB_PATH", &self.osv_dir);
+            cmd.env("SKILLSPECTOR_OSV_DB_PATH", de_verbatim(&self.osv_dir));
         }
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = match cmd.spawn() {
@@ -437,6 +473,23 @@ impl SkillSpectorScanner {
             }
         };
         let duration_ms = start.elapsed().as_millis() as u64;
+        // Ambil stderr untuk diagnosis bila laporan tidak terbaca.
+        let stderr_tail = child
+            .wait_with_output()
+            .ok()
+            .map(|o| {
+                let text = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                let tail: String = text
+                    .chars()
+                    .rev()
+                    .take(400)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect();
+                tail
+            })
+            .unwrap_or_default();
         let report = fs::read_to_string(report_path)
             .ok()
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
@@ -454,10 +507,14 @@ impl SkillSpectorScanner {
                 report_path: None,
                 exit_code: status.code(),
                 duration_ms,
-                error: Some(format!(
-                    "laporan pindai tidak terbaca (exit {:?})",
-                    status.code()
-                )),
+                error: Some(if stderr_tail.is_empty() {
+                    format!("laporan pindai tidak terbaca (exit {:?})", status.code())
+                } else {
+                    format!(
+                        "laporan pindai tidak terbaca (exit {:?}): {stderr_tail}",
+                        status.code()
+                    )
+                }),
                 osv_mode,
             },
         }
@@ -1042,6 +1099,18 @@ pub fn baseline_hash(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn de_verbatim_strips_windows_prefix() {
+        assert_eq!(
+            de_verbatim(Path::new(r"\\?\D:\a\skillspector.exe")),
+            PathBuf::from(r"D:\a\skillspector.exe")
+        );
+        assert_eq!(
+            de_verbatim(Path::new(r"\\?\UNC\server\share\x")),
+            PathBuf::from(r"\\server\share\x")
+        );
+        assert_eq!(de_verbatim(Path::new("/tmp/x")), PathBuf::from("/tmp/x"));
+    }
     fn tmp_skill(name: &str, files: &[(&str, &str)]) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("phantom-sec-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
