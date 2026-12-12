@@ -111,3 +111,22 @@ Ya, sebagai rilis perbaikan routing: perubahan hanya kode+kamus,
 delta unduhan ~0, tanpa regresi Fase 3, held-out membaik. Belum
 ditag — menunggu keputusan pemilik. Sesudah rilis, uji mesin bersih
 4 target perlu diulang seperti v0.1.2.
+
+## Rilis v0.1.3 (13 Des 2026)
+
+Terbit: https://github.com/fhria5/phantomskill/releases/tag/v0.1.3
+CI hijau (run 48994341215), workflow rilis hijau 4 target +
+agregasi (run 48994620764), 14 aset (12 paket + manifest.json +
+SHA256SUMS), 12/12 `sha256sum -c` OK lokal, digest GitHub cocok
+SHA256SUMS. Ukuran total 3 paket per target: linux-x64
+78.814.424 B (78,8 MB), linux-arm64 72.765.912 B (72,7 MB),
+macos-arm64 58.893.012 B (58,9 MB), windows-x64 62.448.832 B
+(62,4 MB). Uji mesin bersih v0.1.3 (run 48996315579): keempat
+target hijau penuh. Catatan rilis mengutip held-out ±61%, bukan
+89,6% sebagai klaim umum; Indonesia membaik, belum setara Inggris.
+
+Sisa jujur: klien MCP selain Kiro CLI belum terbukti, install
+lewat agen oleh orang baru belum diuji, sync starter terpin ujung
+ke ujung penuh belum, false positive starter 23,5% vs target
+<10% (keputusan pelonggaran di pemilik; gerbang tidak
+dilonggarkan).
