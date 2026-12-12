@@ -74,7 +74,8 @@ never ask for credentials.
 ### Manually
 
 Download from the GitHub Releases page for your platform
-(Linux x64/arm64, macOS arm64/x64, Windows x64):
+(Linux x64/arm64, macOS arm64, Windows x64). Intel Macs are not
+supported: ONNX Runtime no longer ships builds for them.
 
 - `phantomskill-<target>.xz` (or `.zip` on Windows) — the binary
 - `phantomskill-scanner-<version>-<target>.tar.xz` — security scanner bundle

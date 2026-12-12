@@ -16,7 +16,7 @@
 #
 # Env:
 #   TARGET           linux-x64 (default) | linux-arm64 | macos-arm64 |
-#                    macos-x64 | windows-x64
+#                    windows-x64  (Mac Intel tidak didukung: ORT berhenti)
 #   SCANNER_VERSION  default 2.13.9 (pin SkillSpector)
 #   BINARY_PATH      path binary phantomskill (phantomskill.exe di Windows)
 #   BINARY_VERSION   versi binary untuk manifest
@@ -58,7 +58,7 @@ fi
 
 case "$TARGET" in
   linux-x64|linux-arm64)   SCANNER_EXE=skillspector;     ORT_NAME=libonnxruntime.so ;;
-  macos-arm64|macos-x64)   SCANNER_EXE=skillspector;     ORT_NAME=libonnxruntime.dylib ;;
+  macos-arm64)   SCANNER_EXE=skillspector;     ORT_NAME=libonnxruntime.dylib ;;
   windows-x64)             SCANNER_EXE=skillspector.exe; ORT_NAME=onnxruntime.dll ;;
   *) echo "TARGET tidak dikenal: $TARGET" >&2; exit 1 ;;
 esac

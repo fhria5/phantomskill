@@ -24,7 +24,7 @@ Konvensi dokumen: **Keputusan** = pilihan yang diambil blueprint ini. **Alternat
 
 | Opsi | Cara kerja | Ukuran unduhan pengguna | Klaim "tanpa runtime tambahan" | Maintenance | Risiko utama |
 |---|---|---|---|---|---|
-| (a) Sidecar ter-bundle di dalam binary | Interpreter Python + dependensi SkillSpector dibekukan (PyInstaller/uv-managed) per OS/arch, ditanam/di-extract dari binary Rust | Binary membengkak besar *(estimasi 60–150 MB per platform, belum terverifikasi)* | Jujur secara pengalaman (satu file), tidak jujur secara harfiah (isinya dua runtime) | Matriks build 5 target × Python; false positive antivirus Windows; notarization macOS untuk binary hasil extract | Ukuran, AV, signing |
+| (a) Sidecar ter-bundle di dalam binary | Interpreter Python + dependensi SkillSpector dibekukan (PyInstaller/uv-managed) per OS/arch, ditanam/di-extract dari binary Rust | Binary membengkak besar *(estimasi 60–150 MB per platform, belum terverifikasi)* | Jujur secara pengalaman (satu file), tidak jujur secara harfiah (isinya dua runtime) | Matriks build 4 target × Python; false positive antivirus Windows; notarization macOS untuk binary hasil extract | Ukuran, AV, signing |
 | (b) Unduh komponen pemindai saat first-run/setup | Binary Rust kecil; saat `init`/`sync` pertama, unduh bundle pemindai terpin (dibangun CI proyek dari versi SkillSpector terpin) dari GitHub Release proyek, verifikasi SHA-256, simpan di direktori data | Binary kecil *(target < 30 MB)* + unduhan sekali bundle pemindai | Jujur bila dirumuskan ulang (lihat 1.3) | CI membangun bundle per platform sekali per rilis; versi pemindai terpisah dari binary | Butuh internet saat setup (sudah dibutuhkan untuk sync pertama) |
 | (c) Porting aturan SkillSpector ke Rust | Tulis ulang 64+ pola + AST + YARA di Rust | Paling kecil, benar-benar satu binary | Paling jujur | Terbesar: mengejar upstream selamanya, paritas cakupan tidak pernah terbukti | Melanggar semangat "SkillSpector wajib"; klaim keamanan melemah |
 | (d) Pakai SkillSpector bila terpasang + fallback | Deteksi `skillspector` di PATH; bila tidak ada, fail-closed (tidak ada skill lolos) | Kecil | Jujur tapi produk rusak untuk mayoritas pengguna | Kecil | Pengalaman install hancur; melanggar janji install lewat link ke agen |
@@ -46,7 +46,7 @@ Dampak:
 
 - **Ukuran:** terukur Fase 0: bundle 80,2 MiB + model Q 23,69 MB + binary ±5 MB *(estimasi)* = **total unduhan pertama ±113 MB** (binary Fase 1 kemudian terukur 18 MB rilis / 14 MB stripped, jadi total realistis ±118–122 MB sebelum kompresi artefak). **Pemadatan selesai 12 Des 2026 (docs/PADAT-UNDUHAN-REPORT.md): paket `.tar.xz` terpin + verifikasi SHA-256 terpasang, bundle pemindai dirampingkan tanpa jalur LLM (181,0 → 97,5 MB mentah, terbukti scan identik + E2E starter 27/8), binary strip+LTO; total unduhan pertama final 74,6 MB.** Penerimaan pemilik atas angka ini **diberikan 12 Des 2026 16:29 WITA** ("Terima 74,6 MB, gas Fase 3"); klaim publik tetap menyebut angka apa adanya, tanpa kata "ringan" berlebihan.
 - **Lisensi:** Apache-2.0 SkillSpector mengizinkan penyebaran ulang bundle; wajib menyertakan teks lisensi + NOTICE upstream di dalam bundle dan di repo. Dependensi Python di dalam bundle punya lisensinya sendiri; CI menghasilkan daftar lisensi bundle (SBOM sederhana) tiap rilis.
-- **Maintenance:** satu pipeline CI tambahan (build bundle 5 target). Naik versi SkillSpector = pin baru + uji regresi gerbang (§12), tanpa mengubah binary Rust kecuali format JSON berubah.
+- **Maintenance:** satu pipeline CI tambahan (build bundle 4 target). Naik versi SkillSpector = pin baru + uji regresi gerbang (§12), tanpa mengubah binary Rust kecuali format JSON berubah.
 - **Kejujuran klaim:** kalimat "tanpa runtime tambahan" **tidak dipakai apa adanya**. Rumusan jujur pengganti: *"Satu binary. Komponen pemindai keamanan dan model embedding diunduh sekali saat setup pertama (butuh internet, sama seperti sinkronisasi skill pertama), sesudah itu semua jalan offline. Tidak perlu memasang Python, Node, atau Docker sendiri."* Itu benar dan tetap menjual kesederhanaan yang sama.
 
 Alternatif yang ditolak: (c) porting ditolak karena membatalkan pembeda produk dan mustahil membuktikan paritas; (d) ditolak karena fail-closed tanpa pemindai berarti produk tidak berfungsi bagi pengguna awam; (a) ditanam ditolak untuk MVP karena ukuran + AV + signing, tetapi diterima sebagai varian paket offline nanti.
@@ -633,7 +633,7 @@ Gerbang (dari DESIGN §13/PRD §8, ditetapkan sebelum ukur): ketepatan pilihan t
 
 ### Fase 4 — Rilis MVP publik
 
-Cakupan: repo publik, README + INSTALL.md + AGENTS.md + dokumentasi, starter list per profesi final, binary rilis 5 target (Linux x64/arm64, macOS arm64/x64, Windows x64) + bundle pemindai + manifest checksum, CI rilis, `mcp install` terbantu, `update`, halaman dokumentasi.
+Cakupan: repo publik, README + INSTALL.md + AGENTS.md + dokumentasi, starter list per profesi final, binary rilis 4 target (Linux x64/arm64, macOS arm64, Windows x64; Mac Intel tidak didukung sejak keputusan 12 Des 2026 karena ONNX Runtime menghentikannya) + bundle pemindai + manifest checksum, CI rilis, `mcp install` terbantu, `update`, halaman dokumentasi.
 
 Gerbang: Fase 3 GO atau CONDITIONAL GO dengan klaim disesuaikan; uji asap rilis di mesin bersih 3 OS; lisensi + NOTICE bundle lengkap; tidak ada klaim publik yang belum terbukti.
 
@@ -655,13 +655,13 @@ HTTP transport MCP; sync terjadwal/startup; analisis LLM opsional dengan kunci p
 
 ### 12.2 CI GitHub Actions
 
-PR: `cargo fmt --check`, `clippy -D warnings`, test matriks 3 OS, `cargo audit`, `cargo deny` lisensi. Rilis (tag): build 5 target, build bundle pemindai per target dari pin SkillSpector **dengan dependensi dari `uv.lock` upstream pada commit terpin** (CI gagal bila resolve bebas), hasilkan manifest SHA-256 (termasuk hash `uv.lock`) + SBOM lisensi bundle, unggah GitHub Release. Build harus reproduksibel sejauh praktis: pin toolchain Rust (`rust-toolchain.toml`), `Cargo.lock` terkunci.
+PR: `cargo fmt --check`, `clippy -D warnings`, test matriks 3 OS, `cargo audit`, `cargo deny` lisensi. Rilis (tag): build 4 target, build bundle pemindai per target dari pin SkillSpector **dengan dependensi dari `uv.lock` upstream pada commit terpin** (CI gagal bila resolve bebas), hasilkan manifest SHA-256 (termasuk hash `uv.lock`) + SBOM lisensi bundle, unggah GitHub Release. Build harus reproduksibel sejauh praktis: pin toolchain Rust (`rust-toolchain.toml`), `Cargo.lock` terkunci.
 
 ### 12.3 Matriks kompatibilitas
 
 | Dimensi | MVP | Cara verifikasi |
 |---|---|---|
-| OS | Linux x64/arm64, macOS arm64/x64, Windows x64 | CI + uji asap rilis |
+| OS | Linux x64/arm64, macOS arm64, Windows x64 (Mac Intel tidak didukung) | CI + uji asap rilis |
 | Klien MCP | Claude Code, OpenCode, Cursor, Hermes | Uji route→load nyata per klien, catat versi klien di compatibility matrix |
 | Format skill | `SKILL.md` akar repo; `skills/*/SKILL.md`; tanpa frontmatter | Fixture + repo publik contoh |
 | SkillSpector | Satu versi terpin per rilis | Uji regresi gerbang tiap naik pin |

@@ -30,8 +30,10 @@ Determine OS and architecture, then pick the target name:
 | Linux x86_64 | `linux-x64` |
 | Linux arm64 | `linux-arm64` |
 | macOS Apple Silicon | `macos-arm64` |
-| macOS Intel | `macos-x64` |
 | Windows x86_64 | `windows-x64` |
+
+Intel Macs are not supported (ONNX Runtime no longer ships builds for
+them). If the user's machine is an Intel Mac, stop and tell them.
 
 ### 2. Download the release artifacts
 

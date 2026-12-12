@@ -3,14 +3,17 @@
 # PENTING: workflow ini TIDAK membuat GitHub Release dan tidak
 # mempublikasikan apa pun (permissions contents: read). Publikasi
 # dilakukan manual oleh pemilik setelah memeriksa artefak
-# "phantomskill-release-all" (manifest.json + SHA256SUMS + 15 paket).
+# "phantomskill-release-all" (manifest.json + SHA256SUMS + 12 paket).
 # Trigger tag v* hanya memulai build; workflow_dispatch untuk uji kering.
 #
 # TODO-verify (wajib ditutup pada jalan pertama CI, lihat laporan Fase 4):
-#  1. ort_sha256 kosong untuk 4 target selain linux-x64: langkah ORT
-#     gagal keras (fail-closed) sampai pemilik mengisi SHA-256 lib
-#     onnxruntime 1.32.0 per platform dari unduhan pertama yang
-#     terverifikasi manual. Jangan isi dari tebakan.
+#  1. ort_sha256 terisi untuk linux-x64/arm64, macos-arm64, dan
+#     windows-x64 dari wheel cp312 resmi PyPI (hash wheel diverifikasi
+#     terhadap metadata PyPI, 12 Des 2026; linux-x64 cocok pin lama).
+#     macos-x64 (Mac Intel) TIDAK didukung: onnxruntime 1.32.0 tidak
+#     punya wheel maupun aset rilis resmi untuknya (Microsoft
+#     menghentikan Mac Intel). Keputusan pemilik 12 Des 2026: rilis
+#     4 target (linux-x64/arm64, macos-arm64, windows-x64).
 #  2. PyInstaller tidak ada di uv.lock upstream SkillSpector; versi
 #     pyinstaller/hooks/altgraph dipin dari requirements-freeze.txt
 #     Fase 0, tetapi dependensi transitif per OS (pefile,
@@ -19,9 +22,8 @@
 #  3. huggingface-hub dipin 1.33.0 (versi venv Fase 0); transitifnya
 #     belum terpin. File model sendiri diverifikasi SHA-256 terpin
 #     di bawah, jadi isi model tidak bisa bergeser diam-diam.
-#  4. Ketersediaan runner ubuntu-24.04-arm dan macos-13 (x64) untuk
-#     akun/repo ini, serta wheel onnxruntime 1.32.0 untuk
-#     linux-arm64/macos-x64, belum terbukti.
+#  4. Ketersediaan runner ubuntu-24.04-arm untuk akun/repo ini belum
+#     terbukti sampai workflow rilis pertama jalan.
 name: Release (artefak saja)
 
 on:
@@ -59,22 +61,23 @@ jobs:
             runner: ubuntu-24.04-arm
             triple: aarch64-unknown-linux-gnu
             python_bin: python3
-            ort_sha256: "" # TODO-verify: isi setelah unduhan pertama terverifikasi
+            # SHA-256 libonnxruntime.so.1.32.0 dari wheel cp312
+            # manylinux_2_28_aarch64, hash wheel cocok PyPI (12 Des 2026).
+            ort_sha256: 49852228a93995158b2a813d4df487d47a1b76b0eaa894507ef49e91b6d7954a
           - target: macos-arm64
             runner: macos-14
             triple: aarch64-apple-darwin
             python_bin: python3
-            ort_sha256: "" # TODO-verify
-          - target: macos-x64
-            runner: macos-13
-            triple: x86_64-apple-darwin
-            python_bin: python3
-            ort_sha256: "" # TODO-verify
+            # SHA-256 libonnxruntime.1.32.0.dylib dari wheel cp312
+            # macosx_14_0_arm64, hash wheel cocok PyPI (12 Des 2026).
+            ort_sha256: fa585fabbea65b823b9a8f7e27d46aee3989d1be7e36b528203d3a1fd613aae7
           - target: windows-x64
             runner: windows-latest
             triple: x86_64-pc-windows-msvc
             python_bin: python
-            ort_sha256: "" # TODO-verify
+            # SHA-256 onnxruntime.dll dari wheel cp312 win_amd64,
+            # hash wheel cocok PyPI (12 Des 2026).
+            ort_sha256: 443c0065fcdba17618ddef05050308f4b471893c5c7da0337d6957c9073ad8a7
     defaults:
       run:
         shell: bash
@@ -225,7 +228,7 @@ jobs:
           pattern: phantomskill-*
           path: artifacts
 
-      # Gabung 5 manifest per target menjadi satu; gagal bila ada
+      # Gabung 4 manifest per target menjadi satu; gagal bila ada
       # target/paket hilang atau checksum tidak cocok dengan file.
       - name: Gabung dan verifikasi
         run: |
@@ -234,8 +237,8 @@ jobs:
           root, out = pathlib.Path("artifacts"), pathlib.Path("release-all")
           out.mkdir(exist_ok=True)
           manifests = sorted(root.glob("*/manifest.json"))
-          if len(manifests) != 5:
-              raise SystemExit(f"harap 5 manifest per target, dapat {len(manifests)}")
+          if len(manifests) != 4:
+              raise SystemExit(f"harap 4 manifest per target, dapat {len(manifests)}")
           packages = []
           for mf in manifests:
               for e in json.loads(mf.read_text())["packages"]:
@@ -245,8 +248,8 @@ jobs:
                       raise SystemExit(f"checksum/ukuran tidak cocok: {e['file']}")
                   shutil.copyfile(src, out / e["file"])
                   packages.append(e)
-          if len(packages) != 15:
-              raise SystemExit(f"harap 15 paket (5 target x 3), dapat {len(packages)}")
+          if len(packages) != 12:
+              raise SystemExit(f"harap 12 paket (4 target x 3), dapat {len(packages)}")
           order = {"phantomskill": 0, "scanner": 1, "model": 2}
           packages.sort(key=lambda e: (e["target"], order.get(e["name"], 9), e["name"]))
           (out / "manifest.json").write_text(
