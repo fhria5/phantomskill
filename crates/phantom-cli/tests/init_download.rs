@@ -77,7 +77,7 @@ fn fixture(bad_scanner_sha: bool, truncate_model: bool) -> Fixture {
     let entry = |name: &str, version: &str, tgt: &str, file: &str, body: &[u8], bad: bool| {
         serde_json::json!({
             "name": name, "version": version, "target": tgt, "file": file,
-            "sha256": if bad { "0".repeat(64) } else { phantom_core::sha256_hex(body) },
+            "sha256": if bad { "0".repeat(64) } else { phantomskill_core::sha256_hex(body) },
             "size_bytes": body.len(),
         })
     };
@@ -332,11 +332,11 @@ fn jalur_arsip_lama_tar_gz_dan_tar_xz() {
             "--scanner-archive",
             scanner_path.to_str().unwrap(),
             "--scanner-sha256",
-            &phantom_core::sha256_hex(scanner_xz),
+            &phantomskill_core::sha256_hex(scanner_xz),
             "--model-archive",
             model_path.to_str().unwrap(),
             "--model-sha256",
-            &phantom_core::sha256_hex(&model),
+            &phantomskill_core::sha256_hex(&model),
         ],
     );
     assert_eq!(code, 0, "stderr: {err}");

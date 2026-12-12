@@ -13,7 +13,7 @@ on:
         description: "Run ID workflow Release yang artefaknya diunggah"
         required: true
       tag:
-        description: "Tag rilis tujuan (mis. v0.1.0)"
+        description: "Tag rilis tujuan (mis. v0.2.0)"
         required: true
 
 permissions:
@@ -51,3 +51,22 @@ jobs:
           gh release view "${{ inputs.tag }}" \
             --repo "${{ github.repository }}" --json assets \
             --jq '.assets[] | "\(.name) \(.size)"'
+
+  # PR4: rilis tidak selesai sebelum mesin bersih 4 target hijau lewat
+  # installer/init otomatis dari aset yang baru terunggah.
+  validate:
+    needs: publish
+    uses: ./.github/workflows/validate-release.yml
+    with:
+      tag: ${{ inputs.tag }}
+
+  # PR4: perbarui formula Homebrew; dilewati jujur bila tap/secret
+  # belum disiapkan pemilik (lihat homebrew-tap.yml).
+  homebrew:
+    needs: publish
+    uses: ./.github/workflows/homebrew-tap.yml
+    with:
+      tag: ${{ inputs.tag }}
+      dry_run: false
+      allow_skip: true
+    secrets: inherit

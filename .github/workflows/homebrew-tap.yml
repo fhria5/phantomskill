@@ -1,0 +1,93 @@
+# Perbarui Formula/phantomskill.rb di fhria5/homebrew-tap dari manifest
+# rilis terbit. Repo tap dibuat manual oleh pemilik; workflow ini hanya
+# memperbarui formula memakai secret HOMEBREW_TAP_TOKEN.
+#
+# Tanpa secret: mode dry-run tetap menghasilkan formula (artefak);
+# mode nyata gagal jelas, kecuali allow_skip=true (dipakai rantai
+# publish-assets agar rilis yang sudah terunggah tidak ditandai gagal
+# hanya karena tap belum disiapkan pemilik).
+name: Homebrew tap formula
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag rilis terbit (mis. v0.2.0)"
+        required: true
+      dry_run:
+        description: "Hanya hasilkan formula, jangan push ke tap"
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      dry_run:
+        type: boolean
+        default: false
+      allow_skip:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  formula:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      ALLOW_SKIP: ${{ inputs.allow_skip }}
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unduh manifest rilis + hasilkan formula
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern manifest.json --dir dl
+          mkdir -p out
+          python3 scripts/homebrew-formula.py dl/manifest.json "$TAG" \
+            out/phantomskill.rb
+          ruby -c out/phantomskill.rb
+          cat out/phantomskill.rb
+
+      - name: Unggah formula hasil uji kering
+        if: inputs.dry_run
+        uses: actions/upload-artifact@v4
+        with:
+          name: homebrew-formula-${{ inputs.tag }}
+          path: out/phantomskill.rb
+          if-no-files-found: error
+
+      - name: Push formula ke tap
+        if: ${{ !inputs.dry_run }}
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            msg="secret HOMEBREW_TAP_TOKEN belum ada; buat repo fhria5/homebrew-tap dan pasang secret itu, lalu jalankan workflow ini manual."
+            if [ "$ALLOW_SKIP" = "true" ]; then
+              echo "::warning::$msg Formula TIDAK diperbarui."
+              echo "Homebrew: dilewati, HOMEBREW_TAP_TOKEN belum ada." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "::error::$msg"
+            exit 1
+          fi
+          git clone --depth 1 \
+            "https://x-access-token:${TAP_TOKEN}@github.com/fhria5/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          cp out/phantomskill.rb tap/Formula/phantomskill.rb
+          cd tap
+          if git diff --quiet && git ls-files --error-unmatch Formula/phantomskill.rb >/dev/null 2>&1; then
+            echo "formula sudah mutakhir, tidak ada perubahan"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/phantomskill.rb
+          git commit -m "phantomskill $TAG"
+          git push

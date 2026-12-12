@@ -94,7 +94,7 @@ jobs:
           key: ${{ matrix.triple }}
 
       - name: Build binary release
-        run: cargo build --release --locked -p phantom-cli --target ${{ matrix.triple }}
+        run: cargo build --release --locked -p phantomskill-cli --target ${{ matrix.triple }}
 
       - uses: actions/setup-python@v5
         with:

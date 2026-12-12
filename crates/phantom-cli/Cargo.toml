@@ -1,22 +1,27 @@
 [package]
-name = "phantom-cli"
+name = "phantomskill-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "PhantomSkill binary: routes AI-agent tasks to a few security-scanned skills instead of loading every skill. Run `phantomskill init` after install to fetch the scanner and model bundles."
+repository.workspace = true
+readme = "README.md"
+keywords = ["ai-agents", "cli", "mcp", "skills"]
+categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
 name = "phantomskill"
 path = "src/main.rs"
 
 [dependencies]
-phantom-core.workspace = true
-phantom-store.workspace = true
-phantom-security.workspace = true
-phantom-index.workspace = true
-phantom-sync.workspace = true
-phantom-embed.workspace = true
-phantom-route.workspace = true
-phantom-mcp.workspace = true
+phantomskill-core.workspace = true
+phantomskill-store.workspace = true
+phantomskill-security.workspace = true
+phantomskill-index.workspace = true
+phantomskill-sync.workspace = true
+phantomskill-embed.workspace = true
+phantomskill-route.workspace = true
+phantomskill-mcp.workspace = true
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 serde.workspace = true
 serde_json.workspace = true

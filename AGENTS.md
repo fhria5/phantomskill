@@ -6,7 +6,7 @@ verify SHA-256 checksums against the release manifest before running
 anything, stop on mismatch, and never ask for credentials.
 
 If you are working on this codebase: it is a Rust workspace
-(`crates/phantom-*`), one binary `phantomskill`, MCP over STDIO.
+(package `phantomskill-*`, direktori `crates/phantom-*`), one binary `phantomskill`, MCP over STDIO.
 The security gate is fail-closed and must stay that way: SkillSpector
 `--no-llm` plus PhantomSkill's own rules, quarantined skills are never
 routed or loaded, baselines never suppress hard rules, overrides are

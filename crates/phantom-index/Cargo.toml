@@ -1,9 +1,14 @@
 [package]
-name = "phantom-index"
+name = "phantomskill-index"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "SKILL.md parsing and skill discovery for PhantomSkill, a fail-closed skill router for AI agents."
+repository.workspace = true
+readme = "README.md"
+keywords = ["ai-agents", "mcp", "skills", "indexing"]
+categories = ["development-tools", "filesystem"]
 [dependencies]
-phantom-core.workspace = true
+phantomskill-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

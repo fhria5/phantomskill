@@ -4,8 +4,8 @@
 //! Exit: 0 lolos (approved / override aktif), 2 karantina, 1 tidak
 //! ditemukan/galat.
 use crate::{print_json, Ctx};
-use phantom_core::{hash_dir, Result};
-use phantom_security::{classify_findings, ClassifiedFinding, Finding};
+use phantomskill_core::{hash_dir, Result};
+use phantomskill_security::{classify_findings, ClassifiedFinding, Finding};
 use serde::Serialize;
 use std::path::{Component, Path, PathBuf};
 

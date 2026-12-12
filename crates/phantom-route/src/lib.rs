@@ -1,7 +1,7 @@
 //! Routing engine 3 lapis: trigger + embedding + keyword (blueprint §5).
 //! Murni komputasi atas kandidat yang sudah lolos gerbang; crate ini tidak
 //! tahu SQLite/MCP/CLI dan tidak pernah melihat skill karantina.
-use phantom_core::RoutingConfig;
+use phantomskill_core::RoutingConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

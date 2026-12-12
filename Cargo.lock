@@ -2528,19 +2528,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
-name = "phantom-cli"
-version = "0.1.3"
+name = "phantomskill-cli"
+version = "0.2.0"
 dependencies = [
  "clap",
  "flate2",
- "phantom-core",
- "phantom-embed",
- "phantom-index",
- "phantom-mcp",
- "phantom-route",
- "phantom-security",
- "phantom-store",
- "phantom-sync",
+ "phantomskill-core",
+ "phantomskill-embed",
+ "phantomskill-index",
+ "phantomskill-mcp",
+ "phantomskill-route",
+ "phantomskill-security",
+ "phantomskill-store",
+ "phantomskill-sync",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2550,8 +2550,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "phantom-core"
-version = "0.1.3"
+name = "phantomskill-core"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "lzma-rust2",
@@ -2564,31 +2564,31 @@ dependencies = [
 ]
 
 [[package]]
-name = "phantom-embed"
-version = "0.1.3"
+name = "phantomskill-embed"
+version = "0.2.0"
 dependencies = [
  "fastembed",
- "phantom-core",
+ "phantomskill-core",
 ]
 
 [[package]]
-name = "phantom-index"
-version = "0.1.3"
+name = "phantomskill-index"
+version = "0.2.0"
 dependencies = [
- "phantom-core",
+ "phantomskill-core",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "phantom-mcp"
-version = "0.1.3"
+name = "phantomskill-mcp"
+version = "0.2.0"
 dependencies = [
- "phantom-core",
- "phantom-embed",
- "phantom-index",
- "phantom-route",
- "phantom-store",
+ "phantomskill-core",
+ "phantomskill-embed",
+ "phantomskill-index",
+ "phantomskill-route",
+ "phantomskill-store",
  "rmcp",
  "schemars",
  "serde",
@@ -2597,20 +2597,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "phantom-route"
-version = "0.1.3"
+name = "phantomskill-route"
+version = "0.2.0"
 dependencies = [
- "phantom-core",
+ "phantomskill-core",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "phantom-security"
-version = "0.1.3"
+name = "phantomskill-security"
+version = "0.2.0"
 dependencies = [
  "flate2",
- "phantom-core",
+ "phantomskill-core",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2618,22 +2618,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "phantom-store"
-version = "0.1.3"
+name = "phantomskill-store"
+version = "0.2.0"
 dependencies = [
- "phantom-core",
+ "phantomskill-core",
  "rusqlite",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "phantom-sync"
-version = "0.1.3"
+name = "phantomskill-sync"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "gix",
- "phantom-core",
+ "phantomskill-core",
  "reqwest",
  "tar",
 ]

@@ -5,7 +5,7 @@ use fastembed::{
     InitOptionsUserDefined, Pooling, QuantizationMode, TextEmbedding, TokenizerFiles,
     UserDefinedEmbeddingModel,
 };
-use phantom_core::{sha256_hex, Result};
+use phantomskill_core::{sha256_hex, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 

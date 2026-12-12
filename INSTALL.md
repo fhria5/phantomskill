@@ -47,6 +47,12 @@ developer`. Do not pipe it blindly (`curl | sh`) on the user's behalf
 without showing the script first; the manual path below is always
 available. `PHANTOMSKILL_NO_INIT=1` installs only the binary.
 
+**Homebrew / Cargo (from v0.2.0, only if the user asks for them):**
+`brew tap fhria5/tap && brew install phantomskill` (macOS Apple
+Silicon / Linuxbrew) or `cargo install phantomskill-cli`. Both install
+only the binary; step 4 (`phantomskill init`) is still required and
+downloads the scanner/model bundles with SHA-256 verification.
+
 **Manual:** from the latest release on the project's GitHub Releases
 page, download into a folder the user approves:
 

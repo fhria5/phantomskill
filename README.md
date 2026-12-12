@@ -94,6 +94,30 @@ them. Supported: Linux x64/arm64, macOS Apple Silicon, Windows x64.
 macOS Gatekeeper / Windows SmartScreen may warn about the unsigned
 binary; that is expected for now.
 
+### Homebrew (macOS Apple Silicon, Linuxbrew, from v0.2.0)
+
+```bash
+brew tap fhria5/tap
+brew install phantomskill
+phantomskill init --profile developer
+```
+
+The formula installs only the binary from the GitHub Release (SHA-256
+from the release manifest); `init` then downloads and verifies the
+scanner and model bundles. Intel Macs are not supported.
+
+### Cargo (Rust developers, from v0.2.0)
+
+```bash
+cargo install phantomskill-cli
+phantomskill init --profile developer
+```
+
+`cargo install` also installs only the binary — `init` is still
+required once, same as above. The crates are published as
+`phantomskill-*` (`phantomskill-cli` provides the `phantomskill`
+binary).
+
 ### With your AI agent
 
 Share this repository's link with your coding agent (Claude Code,

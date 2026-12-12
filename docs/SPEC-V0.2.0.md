@@ -1,9 +1,8 @@
 # PhantomSkill v0.2.0 — Spesifikasi Teknis & Rencana Implementasi
 
-Status: **PR1+PR2 terimplementasi** (PR1: init unduh + installer +
-baselines ikut rilis + manifest v2, laporan `docs/PR1-V0.2.0-REPORT.md`;
-PR2: concurrency + progress §2.2–§2.3, laporan
-`docs/PR2-V0.2.0-REPORT.md`). PR3–PR4 belum.
+Status: **PR1–PR4 terimplementasi** (laporan
+`docs/PR1-V0.2.0-REPORT.md` s.d. `docs/PR4-V0.2.0-REPORT.md`).
+Rilis v0.2.0 belum diterbitkan; publikasi manual pemilik.
 Empat keputusan pemilik 13 Des 2026 **terkunci** (§10): prefix crates.io
 `phantomskill-*` (crate binary `phantomskill-cli`, output `phantomskill`,
 rename di PR4); Homebrew tap `fhria5/homebrew-tap` dibuat manual pemilik,
@@ -577,9 +576,10 @@ Delta v0.2.0:
    — itu keputusan keamanan yang sudah ada dan dipertahankan.
    Yang diotomatiskan hanya build+agregasi+validasi.
 4. Pin yang masih longgar di header `release.yml` (transitif
-   PyInstaller per OS, transitif huggingface-hub) dibekukan per OS
-   di PR4 atau dicatat eksplisit sebagai utang yang diterima pemilik;
-   tidak boleh hilang diam-diam dari catatan.
+   PyInstaller per OS, transitif huggingface-hub): PR4 mencatatnya
+   eksplisit sebagai utang yang diterima (laporan PR4), bukan
+   membekukannya tanpa bukti build per OS; isi model tetap terkunci
+   SHA-256 dan dependensi SkillSpector terkunci `uv.lock --frozen`.
 5. `scripts/package-dist.sh` diperluas untuk paket baselines dan
    menyalin installer; tetap deterministik (mtime tetap, urutan
    terurut) seperti sekarang.
@@ -1010,6 +1010,9 @@ Tes wajib:
 ### PR4 — Distribusi: Homebrew + crates.io + dokumentasi rilis
 Scope: §5.1 butir 2–4, §5.2, §5.3 (sesuai keputusan nama), §5.4.
 Dependensi: PR1–PR3 selesai; keputusan nama crates.io + token tap.
+**Status: terimplementasi** (laporan `docs/PR4-V0.2.0-REPORT.md`);
+`brew install`/`cargo install` nyata dan mesin bersih v0.2.0 baru
+terbukti sesudah rilis + tap + publish crates.io oleh pemilik.
 
 Tes wajib:
 - `brew install` dari tap pada macOS arm64 bersih + `brew test`

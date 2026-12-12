@@ -4,8 +4,8 @@
 //! model + baselines, verifikasi SHA-256 SEBELUM ekstrak, pasang.
 //! Non-TTY tanpa `--yes` berhenti dengan petunjuk, tidak mengunduh paket.
 use crate::Ctx;
-use phantom_core::dist::{DistManifest, PackageEntry};
-use phantom_core::{download, sha256_file, target, Result};
+use phantomskill_core::dist::{DistManifest, PackageEntry};
+use phantomskill_core::{download, sha256_file, target, Result};
 use std::cmp::Ordering;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
@@ -207,7 +207,7 @@ pub fn run_init_download(ctx: &Ctx, opts: &InitDownloadOpts) -> Result<InitDownl
     }
     if !opts.model_manual {
         let entry = manifest.require("model", target)?;
-        let present = phantom_embed::model_present(&ctx.layout.models())
+        let present = phantomskill_embed::model_present(&ctx.layout.models())
             && meta(ctx, "model_package_sha256").as_deref() == Some(entry.sha256.as_str());
         plan.push(Planned {
             entry,
@@ -342,7 +342,7 @@ pub fn run_init_download(ctx: &Ctx, opts: &InitDownloadOpts) -> Result<InitDownl
         match entry.name.as_str() {
             "scanner" => {
                 let dest = ctx.layout.scanner().join("skillspector");
-                phantom_core::dist::install_package(archive, &entry.sha256, &dest)?;
+                phantomskill_core::dist::install_package(archive, &entry.sha256, &dest)?;
                 let exe = ["skillspector", "skillspector.exe"]
                     .iter()
                     .map(|n| dest.join(n))
@@ -358,11 +358,12 @@ pub fn run_init_download(ctx: &Ctx, opts: &InitDownloadOpts) -> Result<InitDownl
             }
             "model" => {
                 let staging = ctx.layout.staging().join("model-archive");
-                phantom_core::dist::install_package(archive, &entry.sha256, &staging)?;
-                let (_bytes, hash) = phantom_embed::register_model(&staging, &ctx.layout.models())?;
+                phantomskill_core::dist::install_package(archive, &entry.sha256, &staging)?;
+                let (_bytes, hash) =
+                    phantomskill_embed::register_model(&staging, &ctx.layout.models())?;
                 ctx.store.set_meta("model_sha256", &hash)?;
                 ctx.store
-                    .set_meta("model_name", phantom_embed::MODEL_NAME)?;
+                    .set_meta("model_name", phantomskill_embed::MODEL_NAME)?;
                 ctx.store.set_meta("model_version", &entry.version)?;
                 ctx.store.set_meta("model_package_sha256", &entry.sha256)?;
                 report.model_installed = true;
@@ -371,7 +372,7 @@ pub fn run_init_download(ctx: &Ctx, opts: &InitDownloadOpts) -> Result<InitDownl
                 // Simpan terverifikasi ke layout curated; pemasangan penuh
                 // per skill adalah `baseline sync` (PR3), bukan di sini.
                 let dest = ctx.layout.curated_baselines();
-                phantom_core::dist::install_package(archive, &entry.sha256, &dest)?;
+                phantomskill_core::dist::install_package(archive, &entry.sha256, &dest)?;
                 ctx.store
                     .set_meta("baselines_package_version", &entry.version)?;
                 ctx.store

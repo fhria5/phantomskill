@@ -1,6 +1,6 @@
 //! Gerbang keamanan dua lapis: SkillSpector (wajib) + aturan PhantomSkill.
 //! Kebijakan: blueprint §10.2 revisi Fase 0. Gagal/error/absen = karantina.
-use phantom_core::{sha256_hex, walk_files, Result, SecurityConfig, GATE_VERSION};
+use phantomskill_core::{sha256_hex, walk_files, Result, SecurityConfig, GATE_VERSION};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};

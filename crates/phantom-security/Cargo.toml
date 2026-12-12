@@ -1,10 +1,15 @@
 [package]
-name = "phantom-security"
+name = "phantomskill-security"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Fail-closed security gate for PhantomSkill: NVIDIA SkillSpector plus PhantomSkill rules; quarantined skills are never loaded."
+repository.workspace = true
+readme = "README.md"
+keywords = ["ai-agents", "mcp", "skills", "security"]
+categories = ["development-tools"]
 [dependencies]
-phantom-core.workspace = true
+phantomskill-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

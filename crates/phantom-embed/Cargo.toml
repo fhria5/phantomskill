@@ -1,11 +1,16 @@
 [package]
-name = "phantom-embed"
+name = "phantomskill-embed"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Local FastEmbed all-MiniLM-L6-v2 quantized embeddings for PhantomSkill routing; model loaded from verified local files only."
+repository.workspace = true
+readme = "README.md"
+keywords = ["ai-agents", "embeddings", "mcp", "skills"]
+categories = ["development-tools"]
 
 [dependencies]
-phantom-core.workspace = true
+phantomskill-core.workspace = true
 # Tanpa hf-hub: model hanya dari file lokal terdaftar (init --model-path),
 # terverifikasi SHA-256. Tidak ada unduhan diam-diam dari panggilan route/MCP.
 fastembed = { version = "=7.8.2", default-features = false, features = ["onnx", "ort-load-dynamic", "onig"] }

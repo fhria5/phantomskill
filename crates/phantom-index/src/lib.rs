@@ -1,5 +1,5 @@
 //! Parsing SKILL.md toleran + penemuan skill dalam repo.
-use phantom_core::{dir_size, estimate_tokens, hash_dir, slugify, walk_files, Result};
+use phantomskill_core::{dir_size, estimate_tokens, hash_dir, slugify, walk_files, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;

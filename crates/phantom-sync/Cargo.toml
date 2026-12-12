@@ -1,10 +1,15 @@
 [package]
-name = "phantom-sync"
+name = "phantomskill-sync"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Skill source sync for PhantomSkill: shallow GitHub clone via gix or local folder copy."
+repository.workspace = true
+readme = "README.md"
+keywords = ["ai-agents", "mcp", "skills", "git"]
+categories = ["development-tools", "filesystem"]
 [dependencies]
-phantom-core.workspace = true
+phantomskill-core.workspace = true
 reqwest.workspace = true
 flate2.workspace = true
 tar.workspace = true

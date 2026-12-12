@@ -1,5 +1,5 @@
 //! SQLite store: skema, migrasi, CRUD repos/skills/scan/override/audit.
-use phantom_core::{now_rfc3339, rfc3339_from_epoch, Result, SCHEMA_VERSION};
+use phantomskill_core::{now_rfc3339, rfc3339_from_epoch, Result, SCHEMA_VERSION};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;

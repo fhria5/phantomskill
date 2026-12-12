@@ -83,3 +83,21 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses
+
+  crates:
+    name: crates.io readiness (audit + dry-run core)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Metadata + daftar berkas paket semua crate; tanpa artefak fase.
+      - name: audit paket
+        run: python3 scripts/audit-packages.py
+      - name: uji generator formula Homebrew
+        run: python3 scripts/test-homebrew-formula.py
+      # Dry-run penuh hanya crate tanpa dependensi internal: crates.io
+      # belum mengenal phantomskill-* lain sebelum publish pertama
+      # topologis manual pemilik. Tanpa token, tidak menerbitkan apa pun.
+      - name: cargo publish --dry-run phantomskill-core
+        run: cargo publish --dry-run --locked -p phantomskill-core

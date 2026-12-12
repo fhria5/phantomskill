@@ -1,5 +1,5 @@
 //! Ambil sumber skill: clone dangkal GitHub via gix, atau salin folder lokal.
-use phantom_core::{hash_dir, walk_files, Result};
+use phantomskill_core::{hash_dir, walk_files, Result};
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::Path;

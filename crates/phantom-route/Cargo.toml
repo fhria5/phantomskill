@@ -1,10 +1,15 @@
 [package]
-name = "phantom-route"
+name = "phantomskill-route"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Three-layer routing engine (triggers, embeddings, keywords) for PhantomSkill; only gate-approved skills are candidates."
+repository.workspace = true
+readme = "README.md"
+keywords = ["ai-agents", "mcp", "routing", "skills"]
+categories = ["development-tools"]
 
 [dependencies]
-phantom-core.workspace = true
+phantomskill-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

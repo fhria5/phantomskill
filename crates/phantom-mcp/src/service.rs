@@ -1,14 +1,16 @@
 //! Lapisan aplikasi bersama CLI + MCP: indeks, route, load, search, status.
 //! Hanya skill approved (atau karantina dengan override manusia aktif)
 //! yang pernah keluar dari sini. Skill karantina tidak pernah dimuat.
-use phantom_core::{estimate_tokens, hash_dir, sha256_hex, walk_files, Config, Layout, Result};
-use phantom_embed::{model_hash, model_present, Embedder, MODEL_NAME};
-use phantom_route::{
+use phantomskill_core::{
+    estimate_tokens, hash_dir, sha256_hex, walk_files, Config, Layout, Result,
+};
+use phantomskill_embed::{model_hash, model_present, Embedder, MODEL_NAME};
+use phantomskill_route::{
     derive_tags, derive_triggers, detect_profile, embedding_task_text, expand_task_tokens,
     route as route_match, search as search_match, Candidate, ProjectProfile, RouteOutcome,
     RouteRequest, ScoredSkill,
 };
-use phantom_store::{rfc3339_to_epoch, RouteEvent, Store};
+use phantomskill_store::{rfc3339_to_epoch, RouteEvent, Store};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -31,7 +33,7 @@ fn embedding_index_hash(content_hash: &str, _caps: &[String]) -> String {
 
 impl PhantomService {
     pub fn open(data_dir: Option<&Path>) -> Result<PhantomService> {
-        let layout = Layout::new(phantom_core::resolve_data_dir(data_dir));
+        let layout = Layout::new(phantomskill_core::resolve_data_dir(data_dir));
         layout.ensure()?;
         let config = Config::load(&layout.config())?;
         let store = Store::open(&layout.db())?;
@@ -185,7 +187,8 @@ impl PhantomService {
                             .join(&skill.rel_path)
                             .join("SKILL.md");
                         if let Ok(raw) = std::fs::read_to_string(&md) {
-                            caps = phantom_index::extract_capabilities(strip_frontmatter(&raw));
+                            caps =
+                                phantomskill_index::extract_capabilities(strip_frontmatter(&raw));
                             if !caps.is_empty() {
                                 store.set_skill_capabilities(&c.id, &caps)?;
                             }
@@ -203,7 +206,7 @@ impl PhantomService {
                             .join(&skill.rel_path)
                             .join("SKILL.md");
                         if let Ok(raw) = std::fs::read_to_string(&md) {
-                            let neg = phantom_index::parse_negative_triggers(&raw);
+                            let neg = phantomskill_index::parse_negative_triggers(&raw);
                             if !neg.is_empty() {
                                 store.set_skill_negative_triggers(&c.id, &neg, "frontmatter")?;
                             }
@@ -392,7 +395,7 @@ impl PhantomService {
                     .collect();
                 let ev = RouteEvent {
                     route_id,
-                    created_at: phantom_core::rfc3339_from_epoch(now),
+                    created_at: phantomskill_core::rfc3339_from_epoch(now),
                     status: out.status.clone(),
                     skills: out.skills.iter().map(|s| (s.id.clone(), s.score)).collect(),
                     task_token_hashes: hashes,
@@ -570,7 +573,7 @@ impl PhantomService {
             .collect();
         Ok(serde_json::json!({
             "version": env!("CARGO_PKG_VERSION"),
-            "gate_version": phantom_core::GATE_VERSION,
+            "gate_version": phantomskill_core::GATE_VERSION,
             "scanner_version": store.get_meta("scanner_version")?.unwrap_or_else(|| "unknown".into()),
             "model": MODEL_NAME,
             "model_present": model_present(&self.layout.models()),
@@ -777,7 +780,7 @@ mod tests {
             store
                 .record_route_event(&RouteEvent {
                     route_id: "a".repeat(32),
-                    created_at: phantom_core::rfc3339_from_epoch(now),
+                    created_at: phantomskill_core::rfc3339_from_epoch(now),
                     status: "suggestions".into(),
                     skills: vec![(pdf.clone(), 0.5)],
                     task_token_hashes: vec![],
@@ -787,7 +790,7 @@ mod tests {
             store
                 .record_route_event(&RouteEvent {
                     route_id: "b".repeat(32),
-                    created_at: phantom_core::rfc3339_from_epoch(now - 31 * 60),
+                    created_at: phantomskill_core::rfc3339_from_epoch(now - 31 * 60),
                     status: "selected".into(),
                     skills: vec![(pdf.clone(), 0.9)],
                     task_token_hashes: vec![],

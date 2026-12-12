@@ -1,16 +1,16 @@
 //! PhantomSkill CLI (Fase 2: fondasi + routing 3 lapis + MCP STDIO).
 use clap::{Parser, Subcommand};
-use phantom_core::{
+use phantomskill_core::{
     effective_scan_workers, hash_dir, now_rfc3339, repo_slug, resolve_data_dir, sha256_file,
     Config, Layout, Result, GATE_VERSION,
 };
-use phantom_index::{discover_skills, parse_skill};
-use phantom_mcp::service::{route_json, skill_json, PhantomService};
-use phantom_security::{
+use phantomskill_index::{discover_skills, parse_skill};
+use phantomskill_mcp::service::{route_json, skill_json, PhantomService};
+use phantomskill_security::{
     baseline_hash, completion_inspection, evaluate_gate, evaluate_gate_with_completion,
     phantom_rules_scan, validate_baseline, GateVerdict, SkillSpectorScanner, VerdictKind,
 };
-use phantom_store::{ScanRecord, Store};
+use phantomskill_store::{ScanRecord, Store};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::{IsTerminal, Write};
@@ -632,7 +632,7 @@ fn baseline_for(
 
 fn sync_repo(
     ctx: &Ctx,
-    repo_in: &phantom_store::Repo,
+    repo_in: &phantomskill_store::Repo,
     opts: &SyncOptions,
 ) -> Result<serde_json::Value> {
     let started = Instant::now();
@@ -657,11 +657,11 @@ fn sync_repo(
     }
     let repo = &repo_owned;
     let fetch_dir = ctx.layout.staging().join(format!("fetch-{}", repo.slug));
-    let commit = phantom_sync::fetch_source_pinned(&repo.url, &fetch_dir, repo.pin.as_deref())
+    let commit = phantomskill_sync::fetch_source_pinned(&repo.url, &fetch_dir, repo.pin.as_deref())
         .map_err(|e| format!("sync {} gagal: {e}", repo.slug))?;
     let skill_dirs = discover_skills(&fetch_dir);
     let mut jobs: Vec<ScanJob> = Vec::new();
-    let mut metas: BTreeMap<String, (phantom_index::SkillMeta, PathBuf)> = BTreeMap::new();
+    let mut metas: BTreeMap<String, (phantomskill_index::SkillMeta, PathBuf)> = BTreeMap::new();
     let mut seen_ids: Vec<String> = Vec::new();
     let mut cached = 0usize;
     for dir in &skill_dirs {
@@ -788,7 +788,7 @@ fn sync_repo(
             std::fs::create_dir_all(parent)?;
         }
         std::fs::rename(&fetch_dir, &dest)
-            .or_else(|_| phantom_sync::copy_dir(&fetch_dir, &dest))?;
+            .or_else(|_| phantomskill_sync::copy_dir(&fetch_dir, &dest))?;
     }
     let _ = std::fs::remove_dir_all(&fetch_dir);
 
@@ -948,7 +948,7 @@ fn run(cli: Cli) -> Result<i32> {
                     .as_deref()
                     .ok_or("--scanner-archive wajib disertai --scanner-sha256 terpin")?;
                 let dest = ctx.layout.scanner().join("skillspector");
-                let files = phantom_core::dist::install_package(archive, expected, &dest)?;
+                let files = phantomskill_core::dist::install_package(archive, expected, &dest)?;
                 let exe = ["skillspector", "skillspector.exe"]
                     .iter()
                     .map(|n| dest.join(n))
@@ -964,7 +964,7 @@ fn run(cli: Cli) -> Result<i32> {
                 ctx.store
                     .set_meta("scanner_path", &exe.canonicalize()?.to_string_lossy())?;
                 ctx.store
-                    .set_meta("scanner_sha256", &phantom_core::sha256_file(&exe)?)?;
+                    .set_meta("scanner_sha256", &phantomskill_core::sha256_file(&exe)?)?;
                 ctx.store
                     .set_meta("scanner_version", "skillspector-archive")?;
                 ctx.store.audit(
@@ -997,11 +997,12 @@ fn run(cli: Cli) -> Result<i32> {
                     .as_deref()
                     .ok_or("--model-archive wajib disertai --model-sha256 terpin")?;
                 let staging = ctx.layout.staging().join("model-archive");
-                let files = phantom_core::dist::install_package(archive, expected, &staging)?;
-                let (bytes, hash) = phantom_embed::register_model(&staging, &ctx.layout.models())?;
+                let files = phantomskill_core::dist::install_package(archive, expected, &staging)?;
+                let (bytes, hash) =
+                    phantomskill_embed::register_model(&staging, &ctx.layout.models())?;
                 ctx.store.set_meta("model_sha256", &hash)?;
                 ctx.store
-                    .set_meta("model_name", phantom_embed::MODEL_NAME)?;
+                    .set_meta("model_name", phantomskill_embed::MODEL_NAME)?;
                 ctx.store.audit(
                     "init_model_archive",
                     &serde_json::json!({
@@ -1014,14 +1015,14 @@ fn run(cli: Cli) -> Result<i32> {
                 if !path.is_dir() {
                     return Err(format!("folder model tidak ditemukan: {}", path.display()).into());
                 }
-                let (bytes, hash) = phantom_embed::register_model(path, &ctx.layout.models())?;
+                let (bytes, hash) = phantomskill_embed::register_model(path, &ctx.layout.models())?;
                 ctx.store.set_meta("model_sha256", &hash)?;
                 ctx.store
-                    .set_meta("model_name", phantom_embed::MODEL_NAME)?;
+                    .set_meta("model_name", phantomskill_embed::MODEL_NAME)?;
                 ctx.store.audit(
                     "init_model",
                     &serde_json::json!({
-                    "model": phantom_embed::MODEL_NAME, "bytes": bytes, "sha256": hash }),
+                    "model": phantomskill_embed::MODEL_NAME, "bytes": bytes, "sha256": hash }),
                 )?;
                 model_registered = true;
             }
@@ -1068,7 +1069,7 @@ fn run(cli: Cli) -> Result<i32> {
                 "scanner_registered": scanner_registered,
                 "scanner_present": ctx.scanner_executable().is_some(),
                 "model_registered": model_registered,
-                "model_present": phantom_embed::model_present(&ctx.layout.models()),
+                "model_present": phantomskill_embed::model_present(&ctx.layout.models()),
                 "starter_repos": starter_added,
                 "download": download_report,
                 "baselines_curated": ctx.layout.curated_baselines().to_string_lossy(),
@@ -1630,10 +1631,10 @@ fn run(cli: Cli) -> Result<i32> {
                 "skills_approved": approved, "skills_quarantined": quarantined,
                 "skills_pending": pending,
                 "config_warnings": warnings,
-                "embedding": if phantom_embed::model_present(&ctx.layout.models()) {
+                "embedding": if phantomskill_embed::model_present(&ctx.layout.models()) {
                     "available" } else { "unavailable (model belum terpasang; init --model-path)" },
-                "model": phantom_embed::MODEL_NAME,
-                "model_sha256": phantom_embed::model_hash(&ctx.layout.models()),
+                "model": phantomskill_embed::MODEL_NAME,
+                "model_sha256": phantomskill_embed::model_hash(&ctx.layout.models()),
                 "embeddings_indexed": ctx.store.embedding_count()?,
                 "mcp": "stdio (phantomskill mcp serve)",
             });
@@ -1752,7 +1753,7 @@ fn run(cli: Cli) -> Result<i32> {
             match action {
                 ProfileAction::Show { project } => {
                     let path = project.unwrap_or_else(|| PathBuf::from("."));
-                    let profile = phantom_route::detect_profile(&path);
+                    let profile = phantomskill_route::detect_profile(&path);
                     if json {
                         print_json(&profile);
                     } else {
@@ -1769,7 +1770,7 @@ fn run(cli: Cli) -> Result<i32> {
                 }
                 ProfileAction::Clear { project } => {
                     let path = project.unwrap_or_else(|| PathBuf::from("."));
-                    let hash = phantom_core::sha256_hex(path.to_string_lossy().as_bytes());
+                    let hash = phantomskill_core::sha256_hex(path.to_string_lossy().as_bytes());
                     let done = svc.store.lock().unwrap().clear_profile(&hash)?;
                     println!(
                         "{}",
@@ -1838,8 +1839,8 @@ fn run(cli: Cli) -> Result<i32> {
                     .enable_all()
                     .build()?;
                 runtime
-                    .block_on(phantom_mcp::serve_stdio(svc))
-                    .map_err(|e| -> phantom_core::BoxError { e.to_string().into() })?;
+                    .block_on(phantomskill_mcp::serve_stdio(svc))
+                    .map_err(|e| -> phantomskill_core::BoxError { e.to_string().into() })?;
                 Ok(0)
             }
         },

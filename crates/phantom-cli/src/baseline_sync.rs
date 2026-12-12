@@ -6,9 +6,9 @@
 //! origin curated + --force-curated); entri invalid/rule keras =
 //! rejected per entri, lanjut entri lain, tanpa pemasangan parsial.
 use crate::{print_json, sync_repo, Ctx, ProgressChoice, SyncOptions};
-use phantom_core::dist::DistManifest;
-use phantom_core::{download, now_rfc3339, Result};
-use phantom_security::{baseline_hash, validate_baseline};
+use phantomskill_core::dist::DistManifest;
+use phantomskill_core::{download, now_rfc3339, Result};
+use phantomskill_security::{baseline_hash, validate_baseline};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -106,7 +106,7 @@ fn fetch_release_package(ctx: &Ctx, tag: &str) -> Result<Package> {
     std::fs::create_dir_all(&downloads)?;
     let archive = downloads.join(&entry.file);
     let cached_ok = archive.is_file()
-        && phantom_core::sha256_file(&archive)
+        && phantomskill_core::sha256_file(&archive)
             .map(|h| h == entry.sha256)
             .unwrap_or(false);
     if !cached_ok {
@@ -120,7 +120,7 @@ fn fetch_release_package(ctx: &Ctx, tag: &str) -> Result<Package> {
         )?;
     }
     let staging = ctx.layout.staging().join("baseline-sync");
-    phantom_core::dist::install_package(&archive, &entry.sha256, &staging)?;
+    phantomskill_core::dist::install_package(&archive, &entry.sha256, &staging)?;
     Ok(Package {
         dir: staging,
         version: entry.version.clone(),
