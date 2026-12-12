@@ -141,3 +141,30 @@ pemindai Windows menghasilkan laporan JSON via stdout (exit 0,
 lolos. **Perlu v0.1.2** untuk mengirim perbaikan ini; belum ditag,
 menunggu pemilik. Uji mesin bersih Windows baru bisa hijau sesudah
 v0.1.2 terbit.
+
+## Rilis v0.1.2 (12 Des 2026, perintah pemilik 22:48 WITA)
+
+Versi 0.1.2, CI hijau (run 48987681164), tag `v0.1.2`, workflow
+rilis run 48988075262 hijau 4 target + agregasi. GitHub Release
+https://github.com/fhria5/phantomskill/releases/tag/v0.1.2 dengan
+14 aset (12 paket + manifest.json + SHA256SUMS); artefak diunduh
+lokal, 12/12 paket `sha256sum -c` OK, digest GitHub cocok manifest.
+
+| Target | Total 3 paket (byte) |
+|---|---:|
+| linux-x64 | 78.805.580 |
+| linux-arm64 | 72.758.012 |
+| macos-arm64 | 58.887.308 |
+| windows-x64 | 62.419.917 |
+
+Uji mesin bersih v0.1.2 (run 48989518356): **keempat target hijau
+penuh** — linux-x64 ✅, linux-arm64 ✅, macos-arm64 ✅,
+windows-x64 ✅. Windows kini init, doctor, sync fixture, dan route
+benar; bug sync v0.1.1 (SkillSpector menolak `--output` di Windows)
+beres lewat penangkapan laporan JSON dari stdout. Pengguna Windows
+v0.1.0/v0.1.1 harus pindah ke v0.1.2.
+
+Tetap belum terbukti: klien MCP selain Kiro CLI, install lewat agen
+oleh orang baru, sync starter terpin ujung ke ujung penuh, false
+positive starter <10% (23,5%; keputusan pelonggaran di pemilik,
+gerbang tidak dilonggarkan).
