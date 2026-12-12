@@ -38,14 +38,14 @@ jobs:
           EXE=$(find scanner -name skillspector.exe | head -1)
           echo "EXE=$EXE"
           SKILLSPECTOR_OSV_DB_PATH="$PWD/osv" "$EXE" scan fixture/coffee-landing \
-            --no-llm --format json --output full.json; echo "exit=$?"
-          ls -la full.json || true
+            --no-llm --format json > full.json; echo "exit=$?"
+          ls -la full.json; head -c 300 full.json || true
       - name: Pindai dengan env bersih PATH saja (reproduksi v0.1.1)
         run: |
           EXE=$(find scanner -name skillspector.exe | head -1)
           env -i PATH="$PATH" SKILLSPECTOR_OSV_DB_PATH="$PWD/osv" \
             "$EXE" scan fixture/coffee-landing \
-            --no-llm --format json --output clean.json; echo "exit=$?"
+            --no-llm --format json > clean.json; echo "exit=$?"
           ls -la clean.json || true
       - name: Pindai env bersih + variabel sistem Windows (perbaikan)
         run: |
@@ -58,5 +58,5 @@ jobs:
             PROCESSOR_ARCHITECTURE="$PROCESSOR_ARCHITECTURE" \
             SKILLSPECTOR_OSV_DB_PATH="$PWD/osv" \
             "$EXE" scan fixture/coffee-landing \
-            --no-llm --format json --output fixed.json; echo "exit=$?"
+            --no-llm --format json > fixed.json; echo "exit=$?"
           ls -la fixed.json && head -c 400 fixed.json

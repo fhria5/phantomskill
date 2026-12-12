@@ -347,6 +347,13 @@ pub struct SkillSpectorScanner {
     pub osv_lookup_online: bool,
 }
 
+/// Parse laporan JSON dari stdout pemindai. Toleran baris non-JSON di
+/// depan objek (mis. banner), tetapi objeknya sendiri harus utuh.
+fn parse_scanner_json(text: &str) -> Option<serde_json::Value> {
+    let start = text.find('{')?;
+    serde_json::from_str(&text[start..]).ok()
+}
+
 /// Lepas awalan verbatim Windows `\\?\` (dan `\\?\UNC\`) dari path.
 fn de_verbatim(p: &Path) -> PathBuf {
     let s = p.to_string_lossy();
@@ -409,22 +416,23 @@ impl SkillSpectorScanner {
         let report_path = de_verbatim(report_path);
         let report_path = report_path.as_path();
         let mut cmd = Command::new(&exe);
+        // Tanpa --output: SkillSpector menolak "safe file output" di
+        // Windows (exit 2, terbukti uji mesin bersih v0.1.1) dan menyuruh
+        // menangkap stdout. Laporan JSON dibaca dari stdout di semua OS,
+        // lalu ditulis sendiri ke report_path.
         cmd.arg("scan")
             .arg(&skill_dir)
             .arg("--no-llm")
             .arg("--format")
-            .arg("json")
-            .arg("--output")
-            .arg(report_path);
+            .arg("json");
         if let Some(b) = baseline {
             cmd.arg("--baseline")
                 .arg(de_verbatim(b))
                 .arg("--show-suppressed");
         }
         // Environment dibersihkan: tanpa kunci API pengguna diteruskan.
-        // Variabel sistem Windows wajib diteruskan: bundle PyInstaller
-        // gagal jalan (exit 2, tanpa laporan) bila SYSTEMROOT/TEMP/dll
-        // hilang — terbukti uji mesin bersih Windows v0.1.1.
+        // Variabel sistem Windows diteruskan juga: bundle PyInstaller
+        // membutuhkannya untuk jalan normal di Windows.
         cmd.env_clear();
         for key in [
             "PATH",
@@ -454,6 +462,25 @@ impl SkillSpectorScanner {
             Ok(c) => c,
             Err(e) => return fail(format!("gagal menjalankan pemindai: {e}"), start),
         };
+        // Kuras stdout/stderr di thread terpisah: laporan JSON bisa besar
+        // dan pipe penuh akan menggantung pemindai sebelum exit.
+        use std::io::Read;
+        let mut out_pipe = child.stdout.take();
+        let out_thread = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(p) = out_pipe.as_mut() {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        });
+        let mut err_pipe = child.stderr.take();
+        let err_thread = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(p) = err_pipe.as_mut() {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        });
         let deadline = start + self.timeout;
         let status = loop {
             match child.try_wait() {
@@ -473,26 +500,23 @@ impl SkillSpectorScanner {
             }
         };
         let duration_ms = start.elapsed().as_millis() as u64;
-        // Ambil stderr untuk diagnosis bila laporan tidak terbaca.
-        let stderr_tail = child
-            .wait_with_output()
-            .ok()
-            .map(|o| {
-                let text = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                let tail: String = text
-                    .chars()
-                    .rev()
-                    .take(400)
-                    .collect::<String>()
-                    .chars()
-                    .rev()
-                    .collect();
-                tail
-            })
-            .unwrap_or_default();
-        let report = fs::read_to_string(report_path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        let stdout = out_thread.join().unwrap_or_default();
+        let stderr = err_thread.join().unwrap_or_default();
+        let stderr_tail = {
+            let text = String::from_utf8_lossy(&stderr).trim().to_string();
+            text.chars()
+                .rev()
+                .take(400)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect::<String>()
+        };
+        let stdout_text = String::from_utf8_lossy(&stdout);
+        let report = parse_scanner_json(&stdout_text);
+        if report.is_some() {
+            let _ = fs::write(report_path, stdout_text.as_bytes());
+        }
         match report {
             Some(r) => ScanOutcome {
                 report: Some(r),
@@ -1099,6 +1123,15 @@ pub fn baseline_hash(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parse_scanner_json_tolerates_banner() {
+        assert_eq!(
+            parse_scanner_json("banner\n{\"a\":1}\n").unwrap()["a"],
+            serde_json::json!(1)
+        );
+        assert!(parse_scanner_json("no json").is_none());
+        assert!(parse_scanner_json("{broken").is_none());
+    }
     #[test]
     fn de_verbatim_strips_windows_prefix() {
         assert_eq!(
