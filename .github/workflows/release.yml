@@ -65,7 +65,7 @@ jobs:
             # manylinux_2_28_aarch64, hash wheel cocok PyPI (12 Des 2026).
             ort_sha256: 49852228a93995158b2a813d4df487d47a1b76b0eaa894507ef49e91b6d7954a
           - target: macos-arm64
-            runner: macos-14
+            runner: macos-latest
             triple: aarch64-apple-darwin
             python_bin: python3
             # SHA-256 libonnxruntime.1.32.0.dylib dari wheel cp312
@@ -113,7 +113,9 @@ jobs:
       - name: Bangun bundle pemindai (PyInstaller onedir)
         run: |
           cd skillspector-src
-          uv sync --frozen --no-dev --python "$(command -v python)"
+          PY_BIN="$(command -v python || command -v python3)"
+          [ -f "$PY_BIN.exe" ] && PY_BIN="$PY_BIN.exe"
+          uv sync --frozen --no-dev --python "$PY_BIN"
           if [ -x .venv/bin/python ]; then VENV_PY=.venv/bin/python; else VENV_PY=.venv/Scripts/python.exe; fi
           # TODO-verify: transitif PyInstaller per OS belum terpin (lihat header).
           uv pip install --python "$VENV_PY" \
