@@ -1,0 +1,269 @@
+# Rilis PhantomSkill — HANYA membangun artefak workflow.
+#
+# PENTING: workflow ini TIDAK membuat GitHub Release dan tidak
+# mempublikasikan apa pun (permissions contents: read). Publikasi
+# dilakukan manual oleh pemilik setelah memeriksa artefak
+# "phantomskill-release-all" (manifest.json + SHA256SUMS + 15 paket).
+# Trigger tag v* hanya memulai build; workflow_dispatch untuk uji kering.
+#
+# TODO-verify (wajib ditutup pada jalan pertama CI, lihat laporan Fase 4):
+#  1. ort_sha256 kosong untuk 4 target selain linux-x64: langkah ORT
+#     gagal keras (fail-closed) sampai pemilik mengisi SHA-256 lib
+#     onnxruntime 1.32.0 per platform dari unduhan pertama yang
+#     terverifikasi manual. Jangan isi dari tebakan.
+#  2. PyInstaller tidak ada di uv.lock upstream SkillSpector; versi
+#     pyinstaller/hooks/altgraph dipin dari requirements-freeze.txt
+#     Fase 0, tetapi dependensi transitif per OS (pefile,
+#     pywin32-ctypes, macholib) masih ter-resolve bebas. Bekukan
+#     per OS setelah build pertama terbukti.
+#  3. huggingface-hub dipin 1.33.0 (versi venv Fase 0); transitifnya
+#     belum terpin. File model sendiri diverifikasi SHA-256 terpin
+#     di bawah, jadi isi model tidak bisa bergeser diam-diam.
+#  4. Ketersediaan runner ubuntu-24.04-arm dan macos-13 (x64) untuk
+#     akun/repo ini, serta wheel onnxruntime 1.32.0 untuk
+#     linux-arm64/macos-x64, belum terbukti.
+name: Release (artefak saja)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  SCANNER_VERSION: "2.13.9"
+  # Commit SkillSpector v2.13.9 terpin (fase0/spike1-bundle.md).
+  SCANNER_COMMIT: 9af01233e8f77a83c230829787e243e56d5c24e7
+  ORT_VERSION: "1.32.0"
+  UV_PYTHON_PREFERENCE: only-system
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-latest
+            triple: x86_64-unknown-linux-gnu
+            python_bin: python3
+            # SHA-256 libonnxruntime.so.1.32.0 dari wheel onnxruntime
+            # 1.32.0 (terukur lokal Fase 0, sebelum strip).
+            ort_sha256: 6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            triple: aarch64-unknown-linux-gnu
+            python_bin: python3
+            ort_sha256: "" # TODO-verify: isi setelah unduhan pertama terverifikasi
+          - target: macos-arm64
+            runner: macos-14
+            triple: aarch64-apple-darwin
+            python_bin: python3
+            ort_sha256: "" # TODO-verify
+          - target: macos-x64
+            runner: macos-13
+            triple: x86_64-apple-darwin
+            python_bin: python3
+            ort_sha256: "" # TODO-verify
+          - target: windows-x64
+            runner: windows-latest
+            triple: x86_64-pc-windows-msvc
+            python_bin: python
+            ort_sha256: "" # TODO-verify
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.triple }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.triple }}
+
+      - name: Build binary release
+        run: cargo build --release --locked -p phantom-cli --target ${{ matrix.triple }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+
+      # Bundle pemindai tidak bisa cross-compile: dibangun per OS dari
+      # sumber SkillSpector terpin, dependensi dari uv.lock upstream
+      # (--frozen: CI gagal bila lockfile tidak cocok, bukan resolve bebas).
+      - name: Ambil SkillSpector terpin
+        run: |
+          git clone https://github.com/NVIDIA/SkillSpector.git skillspector-src
+          git -C skillspector-src checkout "$SCANNER_COMMIT"
+          test -f skillspector-src/uv.lock || { echo "uv.lock upstream tidak ada"; exit 1; }
+          grep -q '^version = "2.13.9"' skillspector-src/pyproject.toml \
+            || { echo "versi SkillSpector bukan 2.13.9"; exit 1; }
+
+      - name: Bangun bundle pemindai (PyInstaller onedir)
+        run: |
+          cd skillspector-src
+          uv sync --frozen --no-dev --python "$(command -v python)"
+          if [ -x .venv/bin/python ]; then VENV_PY=.venv/bin/python; else VENV_PY=.venv/Scripts/python.exe; fi
+          # TODO-verify: transitif PyInstaller per OS belum terpin (lihat header).
+          uv pip install --python "$VENV_PY" \
+            pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.11 altgraph==0.17.5
+          printf 'from skillspector.cli_entry import app\n\nif __name__ == "__main__":\n    app()\n' > ../scanner-entry.py
+          "$VENV_PY" -m PyInstaller --noconfirm --clean --onedir --name skillspector \
+            --collect-data skillspector --collect-submodules skillspector \
+            --distpath ../scanner-dist --workpath ../scanner-build \
+            --specpath ../scanner-build ../scanner-entry.py
+          cp LICENSE ../scanner-dist/skillspector/LICENSE-SkillSpector
+          cp THIRD_PARTY_NOTICES.md ../scanner-dist/skillspector/
+          mkdir -p ../scanner-dist/skillspector/osv-db-empty
+
+      - name: Uji asap bundle pemindai
+        run: |
+          EXE=scanner-dist/skillspector/skillspector
+          [ -f "$EXE.exe" ] && EXE="$EXE.exe"
+          "$EXE" --help > /dev/null
+
+      # Model AllMiniLML6V2Q: repo + file + SHA-256 tercatat di
+      # fase0/spike3/data/download.json; revisi HF tidak tercatat,
+      # jadi checksum terpin di bawah yang mengunci isi (fail-closed).
+      - name: Unduh model terpin + verifikasi checksum
+        run: |
+          python -m pip install --quiet huggingface-hub==1.33.0
+          python - <<'PY'
+          import hashlib, pathlib
+          from huggingface_hub import hf_hub_download
+          expected = {
+              "onnx/model_quantized.onnx": "afdb6f1a0e45b715d0bb9b11772f032c399babd23bfc31fed1c170afc848bdb1",
+              "tokenizer.json": "da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0",
+              "config.json": "7135149f7cffa1a573466c6e4d8423ed73b62fd2332c575bf738a0d033f70df7",
+              "special_tokens_map.json": "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3",
+              "tokenizer_config.json": "9261e7d79b44c8195c1cada2b453e55b00aeb81e907a6664974b4d7776172ab3",
+          }
+          for fname, sha in expected.items():
+              p = pathlib.Path(hf_hub_download(
+                  repo_id="Xenova/all-MiniLM-L6-v2", filename=fname,
+                  local_dir="model-src"))
+              got = hashlib.sha256(p.read_bytes()).hexdigest()
+              if got != sha:
+                  raise SystemExit(f"checksum model {fname} tidak cocok: {got} != {sha}")
+              print("model ok", fname)
+          PY
+
+      # ONNX Runtime: lib diambil dari wheel onnxruntime terpin versi
+      # (jalur yang terbukti lokal Fase 0/3), diverifikasi SHA-256
+      # per target. ort_sha256 kosong = berhenti, bukan lanjut buta.
+      - name: Ambil lib ONNX Runtime terpin + verifikasi checksum
+        env:
+          ORT_SHA256: ${{ matrix.ort_sha256 }}
+        run: |
+          if [ -z "$ORT_SHA256" ]; then
+            echo "TODO-verify: ort_sha256 untuk ${{ matrix.target }} belum diisi di release.yml" >&2
+            exit 1
+          fi
+          python -m pip download --no-deps --only-binary=:all: \
+            "onnxruntime==$ORT_VERSION" -d ort-wheel
+          python - <<'PY'
+          import hashlib, os, pathlib, re, zipfile
+          wheel = next(pathlib.Path("ort-wheel").glob("onnxruntime-*.whl"))
+          pat = re.compile(r"onnxruntime/capi/(libonnxruntime\..*|onnxruntime\.dll)$")
+          with zipfile.ZipFile(wheel) as zf:
+              names = [n for n in zf.namelist()
+                       if pat.match(n) and "providers_shared" not in n]
+              if len(names) != 1:
+                  raise SystemExit(f"lib ORT di wheel tidak tunggal: {names}")
+              data = zf.read(names[0])
+              dest = pathlib.Path("ort-lib") / pathlib.Path(names[0]).name
+          dest.parent.mkdir(exist_ok=True)
+          dest.write_bytes(data)
+          got = hashlib.sha256(data).hexdigest()
+          if got != os.environ["ORT_SHA256"]:
+              raise SystemExit(f"checksum ORT tidak cocok: {got} != {os.environ['ORT_SHA256']}")
+          print("ort ok", dest)
+          PY
+          ls ort-lib
+
+      - name: Kemas paket target
+        env:
+          TARGET: ${{ matrix.target }}
+          PYTHON_BIN: ${{ matrix.python_bin }}
+        run: |
+          BIN="target/${{ matrix.triple }}/release/phantomskill"
+          [ -f "$BIN.exe" ] && BIN="$BIN.exe"
+          ORT_LIB=""
+          for f in ort-lib/libonnxruntime.* ort-lib/onnxruntime.dll; do
+            [ -f "$f" ] && ORT_LIB="$f"
+          done
+          test -n "$ORT_LIB" || { echo "lib ORT hasil ekstrak tidak ketemu"; exit 1; }
+          case "$GITHUB_REF" in
+            refs/tags/v*) export BINARY_VERSION="${GITHUB_REF_NAME#v}" ;;
+          esac
+          BINARY_PATH="$BIN" bash scripts/package-dist.sh \
+            scanner-dist/skillspector model-src "$ORT_LIB" release-dist
+          ls -la release-dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phantomskill-${{ matrix.target }}
+          path: release-dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  aggregate:
+    name: gabung manifest + SHA256SUMS
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: phantomskill-*
+          path: artifacts
+
+      # Gabung 5 manifest per target menjadi satu; gagal bila ada
+      # target/paket hilang atau checksum tidak cocok dengan file.
+      - name: Gabung dan verifikasi
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, pathlib, shutil
+          root, out = pathlib.Path("artifacts"), pathlib.Path("release-all")
+          out.mkdir(exist_ok=True)
+          manifests = sorted(root.glob("*/manifest.json"))
+          if len(manifests) != 5:
+              raise SystemExit(f"harap 5 manifest per target, dapat {len(manifests)}")
+          packages = []
+          for mf in manifests:
+              for e in json.loads(mf.read_text())["packages"]:
+                  src = mf.parent / e["file"]
+                  data = src.read_bytes()
+                  if hashlib.sha256(data).hexdigest() != e["sha256"] or len(data) != e["size_bytes"]:
+                      raise SystemExit(f"checksum/ukuran tidak cocok: {e['file']}")
+                  shutil.copyfile(src, out / e["file"])
+                  packages.append(e)
+          if len(packages) != 15:
+              raise SystemExit(f"harap 15 paket (5 target x 3), dapat {len(packages)}")
+          order = {"phantomskill": 0, "scanner": 1, "model": 2}
+          packages.sort(key=lambda e: (e["target"], order.get(e["name"], 9), e["name"]))
+          (out / "manifest.json").write_text(
+              json.dumps({"packages": packages}, indent=2) + "\n")
+          (out / "SHA256SUMS").write_text("".join(
+              f"{e['sha256']}  {e['file']}\n"
+              for e in sorted(packages, key=lambda e: e["file"])))
+          for e in packages:
+              print(e["target"], e["file"], e["size_bytes"])
+          print("total byte:", sum(e["size_bytes"] for e in packages))
+          PY
+          ls -la release-all
+
+      # Artefak saja — publikasi GitHub Release manual oleh pemilik.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phantomskill-release-all
+          path: release-all/
+          if-no-files-found: error
+          retention-days: 30
