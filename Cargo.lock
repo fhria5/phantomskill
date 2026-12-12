@@ -2626,8 +2626,11 @@ dependencies = [
 name = "phantom-sync"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "gix",
  "phantom-core",
+ "reqwest",
+ "tar",
 ]
 
 [[package]]
