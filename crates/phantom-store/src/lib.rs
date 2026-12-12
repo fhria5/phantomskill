@@ -4,6 +4,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// Risiko pindai terakhir per skill: (risk_score, severity).
+pub type ScanRiskMap = std::collections::BTreeMap<String, (Option<i64>, Option<String>)>;
+
 pub struct Store {
     conn: Connection,
 }
@@ -634,9 +637,7 @@ impl Store {
             params![skill_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
         Ok(row.unwrap_or((None, None)))
     }
-    pub fn all_latest_scan_risk(
-        &self,
-    ) -> Result<std::collections::BTreeMap<String, (Option<i64>, Option<String>)>> {
+    pub fn all_latest_scan_risk(&self) -> Result<ScanRiskMap> {
         let mut stmt = self
             .conn
             .prepare("SELECT skill_id,risk_score,severity FROM scan_reports ORDER BY id")?;
