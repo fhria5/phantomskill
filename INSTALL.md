@@ -45,7 +45,8 @@ into a folder the user approves:
 - `phantomskill-model-all-MiniLM-L6-v2-quantized-<target>.tar.xz`
 - `manifest.json`
 
-Total download is about 74.6 MB.
+Total download is about 59-79 MB depending on platform (Linux x64
+78.8 MB in v0.1.0).
 
 ### 3. Verify and extract the binary
 

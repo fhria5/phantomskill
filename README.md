@@ -20,8 +20,9 @@ gate, across 47 English and Indonesian tasks:
   1,795 tokens of loaded skill content per task).
 - Skills that fail the security scan are never loaded: **0 leaks** in our
   quarantine-target tests.
-- First download is **74.6 MB** in total (binary, scanner bundle, and
-  embedding model), verified by SHA-256 before anything is extracted.
+- First download is **59-79 MB** depending on platform (Linux x64
+  78.8 MB in v0.1.0; binary, scanner bundle, and embedding model),
+  verified by SHA-256 before anything is extracted.
 
 These numbers come from one test corpus dominated by automation skills;
 your mileage will vary. Full reports are in `docs/`.

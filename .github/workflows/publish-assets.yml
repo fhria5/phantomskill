@@ -1,0 +1,49 @@
+# Unggah artefak rilis terverifikasi ke GitHub Release yang sudah ada.
+# Dipicu manual pemilik (workflow_dispatch) setelah memeriksa artefak
+# "phantomskill-release-all" dari run release.yml. Token konektor lokal
+# hanya terdaftar untuk api.github.com, sedangkan unggah aset memakai
+# uploads.github.com, jadi unggahan dilakukan di sini dengan
+# GITHUB_TOKEN bawaan (contents: write hanya di workflow ini).
+name: Publish release assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Run ID workflow Release yang artefaknya diunggah"
+        required: true
+      tag:
+        description: "Tag rilis tujuan (mis. v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: phantomskill-release-all
+          path: release-all
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verifikasi checksum sebelum unggah
+        working-directory: release-all
+        run: |
+          ls -la
+          sha256sum -c SHA256SUMS
+          test "$(ls phantomskill-* | wc -l)" -eq 12
+
+      - name: Unggah ke GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ inputs.tag }}" release-all/* \
+            --repo "${{ github.repository }}" --clobber
+          gh release view "${{ inputs.tag }}" \
+            --repo "${{ github.repository }}" --json assets \
+            --jq '.assets[] | "\(.name) \(.size)"'

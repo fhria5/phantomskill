@@ -198,3 +198,51 @@ rustfmt seluruh workspace, clippy, rusqlite 0.32→0.41
 (commit d468796) **hijau semua job**: fmt+clippy, test 3 OS, cargo
 audit, cargo deny. Tag `v0.1.0`/GitHub Release/artefak rilis belum
 dijalankan; checksum ONNX Runtime 4 target masih TODO-verify.
+
+## Rilis v0.1.0 (12 Des 2026 malam)
+
+Keputusan pemilik 19:11 WITA: **buang target Mac Intel, rilis 4
+target** (Linux x64/arm64, macOS arm64, Windows x64). ONNX Runtime
+1.32.0 tidak punya wheel/aset Mac Intel. Checksum ORT linux-arm64,
+macos-arm64, windows-x64 diverifikasi ulang dari wheel cp312 resmi
+PyPI (hash wheel cocok metadata PyPI, hash lib di dalam wheel cocok
+pin di release.yml; linux-x64 juga cocok).
+
+CI hijau (run 48967415371). Tag `v0.1.0` pertama (run 48967728879)
+gagal: runner `macos-14` cancelled seketika (label pensiun) dan
+bundle Windows gagal karena `command -v python` di Git Bash memberi
+path tanpa `.exe` yang ditolak uv. Perbaikan satu putaran:
+`macos-latest`, resolusi `python.exe`. CI hijau lagi (48968629955),
+tag dibuat ulang ke commit perbaikan (belum ada Release saat itu).
+
+Workflow rilis run 48968884544 **hijau semua**: build 4 target +
+agregasi manifest. Artefak `phantomskill-release-all` diunduh dan
+diverifikasi lokal: 12/12 paket `sha256sum -c` OK.
+
+| Target | Total 3 paket (byte) |
+|---|---:|
+| linux-x64 | 78.779.996 |
+| linux-arm64 | 72.737.936 |
+| macos-arm64 | 58.865.452 |
+| windows-x64 | 62.390.405 |
+
+Catatan jujur ukuran: total Linux x64 artefak CI 78,8 MB, lebih besar
+dari 74,6 MB paket lokal Fase 4 (bundle pemindai CI 47,4 MB vs lokal
+43,3 MB). README/INSTALL diluruskan ke 59-79 MB per platform.
+
+Uji asap paket rilis Linux x64 dari artefak: binary `phantomskill
+0.1.0`, init dengan checksum manifest 7,1 dtk, doctor hijau (pemindai
+hash cocok, gerbang gate-1.1.1), route sebelum sync menjawab
+`no_match` dengan benar (belum ada skill). Sync penuh tidak diulang
+di uji ini (sudah terbukti Fase 4, ±14 menit).
+
+GitHub Release v0.1.0 dibuat dengan catatan rilis Inggris (klaim
+Fase 3 saja, Mac Intel tidak didukung disebut). Unggah aset lewat
+workflow manual `publish-assets.yml` karena token konektor lokal
+hanya terdaftar untuk api.github.com sedangkan unggah aset memakai
+uploads.github.com (401 terbukti).
+
+Sisa jujur: uji asap mesin bersih macOS/Windows/Linux arm64 belum
+dilakukan (hanya build CI + uji asap bundle pemindai di runner);
+klien MCP nyata selain Python SDK belum terbukti; install lewat agen
+orang baru belum diuji; starter belum terpin commit.
