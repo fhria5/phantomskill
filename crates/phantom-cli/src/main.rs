@@ -263,9 +263,15 @@ impl Ctx {
         if let Ok(Some(p)) = self.store.get_meta("scanner_path") {
             return Some(PathBuf::from(p));
         }
-        let candidate = self.layout.scanner().join("skillspector");
-        if candidate.is_file() {
-            return Some(candidate);
+        for name in ["skillspector", "skillspector.exe"] {
+            let candidate = self.layout.scanner().join("skillspector").join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            let flat = self.layout.scanner().join(name);
+            if flat.is_file() {
+                return Some(flat);
+            }
         }
         None
     }
@@ -712,7 +718,11 @@ fn run(cli: Cli) -> Result<i32> {
                     .ok_or("--scanner-archive wajib disertai --scanner-sha256 terpin")?;
                 let dest = ctx.layout.scanner().join("skillspector");
                 let files = phantom_core::dist::install_package(archive, expected, &dest)?;
-                let exe = dest.join("skillspector");
+                let exe = ["skillspector", "skillspector.exe"]
+                    .iter()
+                    .map(|n| dest.join(n))
+                    .find(|p| p.is_file())
+                    .unwrap_or_else(|| dest.join("skillspector"));
                 if !exe.is_file() {
                     return Err(format!(
                         "paket pemindai tidak berisi executable skillspector di {}",
