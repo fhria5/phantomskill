@@ -22,6 +22,8 @@ allow = [
   "Unicode-3.0",
   "OpenSSL",
   "MPL-2.0",
+  # webpki-root-certs: data sertifikat root Mozilla, lisensi data permisif.
+  "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.8
 # Crate workspace sendiri berlisensi Apache-2.0 dan tidak diterbitkan;

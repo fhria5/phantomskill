@@ -77,29 +77,56 @@ pub struct PhantomServer {
 #[tool_router]
 impl PhantomServer {
     pub fn new(service: Arc<PhantomService>) -> Self {
-        Self { service, tool_router: Self::tool_router() }
+        Self {
+            service,
+            tool_router: Self::tool_router(),
+        }
     }
 
-    #[tool(description = "Route a task to best approved skills (metadata only). Call first, then phantom_load chosen ids.")]
-    async fn phantom_route(&self, Parameters(p): Parameters<RouteParams>)
-        -> Result<CallToolResult, McpError> {
+    #[tool(
+        description = "Route a task to best approved skills (metadata only). Call first, then phantom_load chosen ids."
+    )]
+    async fn phantom_route(
+        &self,
+        Parameters(p): Parameters<RouteParams>,
+    ) -> Result<CallToolResult, McpError> {
         if p.task.trim().is_empty() {
             return Ok(tool_error("task must not be empty".into()));
         }
         let task: String = p.task.chars().take(4000).collect();
         let svc = Arc::clone(&self.service);
         let out = tokio::task::spawn_blocking(move || {
-            svc.route(&task, p.project_path.as_deref(), p.context_hint.as_deref(),
-                      p.max_skills.map(|v| v as usize), p.token_budget.map(|v| v as usize))
-        }).await;
+            svc.route(
+                &task,
+                p.project_path.as_deref(),
+                p.context_hint.as_deref(),
+                p.max_skills.map(|v| v as usize),
+                p.token_budget.map(|v| v as usize),
+            )
+        })
+        .await;
         match out {
             Ok(Ok(outcome)) => {
                 let summary = match outcome.status.as_str() {
-                    "selected" => format!("selected: {} (~{} tokens). Call phantom_load.",
-                        outcome.skills.iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join(", "),
-                        outcome.total_est_tokens),
-                    "suggestions" => format!("suggestions: {}. Choose, then phantom_load.",
-                        outcome.skills.iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join(", ")),
+                    "selected" => format!(
+                        "selected: {} (~{} tokens). Call phantom_load.",
+                        outcome
+                            .skills
+                            .iter()
+                            .map(|s| s.id.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        outcome.total_est_tokens
+                    ),
+                    "suggestions" => format!(
+                        "suggestions: {}. Choose, then phantom_load.",
+                        outcome
+                            .skills
+                            .iter()
+                            .map(|s| s.id.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
                     _ => outcome.reason.clone(),
                 };
                 Ok(structured(summary, route_json(&outcome)))
@@ -109,16 +136,21 @@ impl PhantomServer {
         }
     }
 
-    #[tool(description = "Load full content of 1-3 skills chosen via phantom_route, within token budget.")]
-    async fn phantom_load(&self, Parameters(p): Parameters<LoadParams>)
-        -> Result<CallToolResult, McpError> {
+    #[tool(
+        description = "Load full content of 1-3 skills chosen via phantom_route, within token budget."
+    )]
+    async fn phantom_load(
+        &self,
+        Parameters(p): Parameters<LoadParams>,
+    ) -> Result<CallToolResult, McpError> {
         if p.skill_ids.is_empty() || p.skill_ids.len() > 3 {
             return Ok(tool_error("skill_ids must contain 1-3 ids".into()));
         }
         let svc = Arc::clone(&self.service);
         let out = tokio::task::spawn_blocking(move || {
             svc.load(&p.skill_ids, p.token_budget.map(|v| v as usize))
-        }).await;
+        })
+        .await;
         match out {
             Ok(Ok(data)) => {
                 let total = data["total_est_tokens"].as_u64().unwrap_or(0);
@@ -130,8 +162,10 @@ impl PhantomServer {
     }
 
     #[tool(description = "Search approved skills by keyword or name. Metadata only.")]
-    async fn phantom_search(&self, Parameters(p): Parameters<SearchParams>)
-        -> Result<CallToolResult, McpError> {
+    async fn phantom_search(
+        &self,
+        Parameters(p): Parameters<SearchParams>,
+    ) -> Result<CallToolResult, McpError> {
         if p.query.trim().is_empty() {
             return Ok(tool_error("query must not be empty".into()));
         }
@@ -147,19 +181,25 @@ impl PhantomServer {
                            let mut v = skill_json(s);
                            v["match"] = json!("keyword");
                            v
-                       }).collect::<Vec<_>>() }))),
+                       }).collect::<Vec<_>>() }),
+            )),
             Ok(Err(e)) => Ok(tool_error(format!("search failed: {e}"))),
             Err(e) => Ok(tool_error(format!("search failed: {e}"))),
         }
     }
 
-    #[tool(description = "PhantomSkill health: approved/quarantined counts, sync, scanner/model versions.")]
+    #[tool(
+        description = "PhantomSkill health: approved/quarantined counts, sync, scanner/model versions."
+    )]
     async fn phantom_status(&self) -> Result<CallToolResult, McpError> {
         match self.service.status() {
             Ok(data) => {
-                let summary = format!("{} approved, {} quarantined, embedding {}",
-                    data["skills"]["approved"], data["skills"]["quarantined"],
-                    data["embedding"].as_str().unwrap_or("unavailable"));
+                let summary = format!(
+                    "{} approved, {} quarantined, embedding {}",
+                    data["skills"]["approved"],
+                    data["skills"]["quarantined"],
+                    data["embedding"].as_str().unwrap_or("unavailable")
+                );
                 Ok(structured(summary, data))
             }
             Err(e) => Ok(tool_error(format!("status failed: {e}"))),
@@ -172,27 +212,44 @@ impl PhantomServer {
 fn strip_schema(value: &mut Value) {
     match value {
         Value::Object(map) => {
-            for key in ["$schema", "title", "default", "format",
-                        "additionalProperties", "minimum"] {
+            for key in [
+                "$schema",
+                "title",
+                "default",
+                "format",
+                "additionalProperties",
+                "minimum",
+            ] {
                 map.remove(key);
             }
-            for v in map.values_mut() { strip_schema(v); }
+            for v in map.values_mut() {
+                strip_schema(v);
+            }
         }
-        Value::Array(items) => for v in items { strip_schema(v); },
+        Value::Array(items) => {
+            for v in items {
+                strip_schema(v);
+            }
+        }
         _ => {}
     }
 }
 
 pub fn stripped_tools(server: &PhantomServer) -> Vec<Tool> {
-    server.tool_router.list_all().into_iter().map(|mut tool| {
-        let mut schema = Value::Object(tool.input_schema.as_ref().clone());
-        strip_schema(&mut schema);
-        if let Value::Object(map) = schema {
-            tool.input_schema = Arc::new(map);
-        }
-        tool.output_schema = None;
-        tool
-    }).collect()
+    server
+        .tool_router
+        .list_all()
+        .into_iter()
+        .map(|mut tool| {
+            let mut schema = Value::Object(tool.input_schema.as_ref().clone());
+            strip_schema(&mut schema);
+            if let Value::Object(map) = schema {
+                tool.input_schema = Arc::new(map);
+            }
+            tool.output_schema = None;
+            tool
+        })
+        .collect()
 }
 
 impl ServerHandler for PhantomServer {
@@ -208,7 +265,10 @@ impl ServerHandler for PhantomServer {
         _context: rmcp::service::RequestContext<RoleServer>,
     ) -> impl std::future::Future<Output = Result<ListToolsResult, McpError>> + Send + '_ {
         let tools = stripped_tools(self);
-        std::future::ready(Ok(ListToolsResult { tools, ..Default::default() }))
+        std::future::ready(Ok(ListToolsResult {
+            tools,
+            ..Default::default()
+        }))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {

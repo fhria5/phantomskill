@@ -26,15 +26,21 @@ impl PhantomService {
         let config = Config::load(&layout.config())?;
         let store = Store::open(&layout.db())?;
         Ok(PhantomService {
-            layout, config, store: Mutex::new(store),
-            embedder: Mutex::new(None), embedder_tried: Mutex::new(false),
+            layout,
+            config,
+            store: Mutex::new(store),
+            embedder: Mutex::new(None),
+            embedder_tried: Mutex::new(false),
         })
     }
 
     pub fn initialized(&self) -> bool {
         let store = self.store.lock().unwrap();
         store.list_repos().map(|r| !r.is_empty()).unwrap_or(false)
-            || store.counts().map(|(a, q, p)| a + q + p > 0).unwrap_or(false)
+            || store
+                .counts()
+                .map(|(a, q, p)| a + q + p > 0)
+                .unwrap_or(false)
     }
 
     fn embedder(&self) -> std::sync::MutexGuard<'_, Option<Embedder>> {
@@ -58,8 +64,11 @@ impl PhantomService {
 
     fn approved_candidates(&self) -> Result<Vec<Candidate>> {
         let store = self.store.lock().unwrap();
-        let repos: std::collections::BTreeMap<i64, (String, String)> = store.list_repos()?
-            .into_iter().map(|r| (r.id, (r.slug, r.url))).collect();
+        let repos: std::collections::BTreeMap<i64, (String, String)> = store
+            .list_repos()?
+            .into_iter()
+            .map(|r| (r.id, (r.slug, r.url)))
+            .collect();
         let all_tags = store.all_skill_tags()?;
         let all_triggers = store.all_skill_triggers()?;
         let all_embeddings = store.all_embeddings(MODEL_NAME)?;
@@ -67,25 +76,39 @@ impl PhantomService {
         let mut out = Vec::new();
         for s in store.list_skills(None, None)? {
             let routable = s.status == "approved" || (s.status == "quarantined" && s.overridden);
-            if !routable { continue; }
+            if !routable {
+                continue;
+            }
             let (slug, url) = repos.get(&s.repo_id).cloned().unwrap_or_default();
             let (risk, severity) = all_risk.get(&s.id).cloned().unwrap_or((None, None));
             let tags = all_tags.get(&s.id).cloned().unwrap_or_default();
             let triggers = all_triggers.get(&s.id).cloned().unwrap_or_default();
-            let embedding = all_embeddings.get(&s.id)
+            let embedding = all_embeddings
+                .get(&s.id)
                 .filter(|(hash, _)| hash == &s.content_hash)
                 .map(|(_, v)| v.clone());
             out.push(Candidate {
-                id: s.id.clone(), name: s.name.clone(), description: s.description.clone(),
-                tags: if tags.is_empty() { derive_tags(&s.name, &s.description, &[]) } else { tags },
+                id: s.id.clone(),
+                name: s.name.clone(),
+                description: s.description.clone(),
+                tags: if tags.is_empty() {
+                    derive_tags(&s.name, &s.description, &[])
+                } else {
+                    tags
+                },
                 triggers: if triggers.is_empty() {
                     derive_triggers(&s.name, &s.description, &[])
-                } else { triggers },
+                } else {
+                    triggers
+                },
                 est_tokens: s.est_tokens.max(0) as usize,
                 metadata_incomplete: s.metadata_incomplete,
                 source_repo: if url.is_empty() { slug } else { url },
-                overridden: s.overridden, baselined: s.baselined,
-                risk_score: risk, severity, embedding,
+                overridden: s.overridden,
+                baselined: s.baselined,
+                risk_score: risk,
+                severity,
+                embedding,
             });
         }
         Ok(out)
@@ -112,8 +135,12 @@ impl PhantomService {
                     }
                     indexed += 1;
                     if c.embedding.is_none() {
-                        let text = format!("{}: {} {}", c.name.replace('-', " "),
-                                           c.description, c.tags.join(" "));
+                        let text = format!(
+                            "{}: {} {}",
+                            c.name.replace('-', " "),
+                            c.description,
+                            c.tags.join(" ")
+                        );
                         missing.push((c.id.clone(), skill.content_hash.clone(), text));
                     }
                 }
@@ -137,8 +164,11 @@ impl PhantomService {
         }
         if embedded > 0 {
             let store = self.store.lock().unwrap();
-            store.audit("index", &serde_json::json!({
-                "indexed": indexed, "embedded": embedded, "embedding": embedding_status }))?;
+            store.audit(
+                "index",
+                &serde_json::json!({
+                "indexed": indexed, "embedded": embedded, "embedding": embedding_status }),
+            )?;
         }
         Ok(serde_json::json!({
             "approved_skills": candidates.len(), "indexed": indexed,
@@ -149,19 +179,30 @@ impl PhantomService {
 
     fn profile_for(&self, project_path: Option<&str>) -> Option<ProjectProfile> {
         let path = PathBuf::from(project_path?);
-        if !path.is_dir() { return None; }
+        if !path.is_dir() {
+            return None;
+        }
         let profile = detect_profile(&path);
         let hash = sha256_hex(path.to_string_lossy().as_bytes());
         if let Ok(store) = self.store.lock() {
-            let _ = store.upsert_profile(&hash, &path.to_string_lossy(),
-                &serde_json::to_string(&profile).unwrap_or_default(), false);
+            let _ = store.upsert_profile(
+                &hash,
+                &path.to_string_lossy(),
+                &serde_json::to_string(&profile).unwrap_or_default(),
+                false,
+            );
         }
         Some(profile)
     }
 
-    pub fn route(&self, task: &str, project_path: Option<&str>, context_hint: Option<&str>,
-                 max_skills: Option<usize>, token_budget: Option<usize>)
-        -> Result<RouteOutcome> {
+    pub fn route(
+        &self,
+        task: &str,
+        project_path: Option<&str>,
+        context_hint: Option<&str>,
+        max_skills: Option<usize>,
+        token_budget: Option<usize>,
+    ) -> Result<RouteOutcome> {
         if !self.initialized() {
             return Ok(RouteOutcome {
                 status: "not_initialized".into(), skills: Vec::new(), withheld: Vec::new(),
@@ -177,18 +218,25 @@ impl PhantomService {
             let (approved, _, _) = store.counts()?;
             !self.embedding_available() || store.embedding_count()? >= approved
         };
-        if !index_fresh { let _ = self.build_index(); }
+        if !index_fresh {
+            let _ = self.build_index();
+        }
         let candidates = self.approved_candidates()?;
         let profile = self.profile_for(project_path);
-        let budget = token_budget.unwrap_or(self.config.routing.token_budget)
-            .min(self.config.routing.token_budget).max(1);
-        let max_skills = max_skills.unwrap_or(self.config.routing.max_skills)
-            .min(self.config.routing.max_skills).clamp(1, 3);
+        let budget = token_budget
+            .unwrap_or(self.config.routing.token_budget)
+            .min(self.config.routing.token_budget)
+            .max(1);
+        let max_skills = max_skills
+            .unwrap_or(self.config.routing.max_skills)
+            .min(self.config.routing.max_skills)
+            .clamp(1, 3);
         let task_vec = {
             let mut slot = self.embedder();
             match slot.as_mut() {
-                Some(emb) => emb.embed_one(&embedding_task_text(
-                    task, context_hint, profile.as_ref())).ok(),
+                Some(emb) => emb
+                    .embed_one(&embedding_task_text(task, context_hint, profile.as_ref()))
+                    .ok(),
                 None => None,
             }
         };
@@ -196,17 +244,35 @@ impl PhantomService {
             let store = self.store.lock().unwrap();
             let on = self.config.learning.enabled
                 && store.get_meta("learning_enabled")?.as_deref() != Some("off");
-            (if on { store.learning_events()? } else { Vec::new() }, on)
+            (
+                if on {
+                    store.learning_events()?
+                } else {
+                    Vec::new()
+                },
+                on,
+            )
         };
         let _ = learning_on;
         let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-        Ok(route_match(&candidates, &self.config.routing, &RouteRequest {
-            task, context_hint, profile: profile.as_ref(), max_skills,
-            token_budget: budget, task_embedding: task_vec.as_deref(),
-            learning: &learning, now_epoch: now,
-            half_life_days: self.config.learning.half_life_days,
-        }))
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        Ok(route_match(
+            &candidates,
+            &self.config.routing,
+            &RouteRequest {
+                task,
+                context_hint,
+                profile: profile.as_ref(),
+                max_skills,
+                token_budget: budget,
+                task_embedding: task_vec.as_deref(),
+                learning: &learning,
+                now_epoch: now,
+                half_life_days: self.config.learning.half_life_days,
+            },
+        ))
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<ScoredSkill>> {
@@ -217,12 +283,18 @@ impl PhantomService {
 
     /// Muat isi skill terpilih dalam budget. Id tak dikenal/karantina =
     /// error per id. Hash cache diverifikasi sebelum isi dikembalikan.
-    pub fn load(&self, skill_ids: &[String], token_budget: Option<usize>)
-        -> Result<serde_json::Value> {
-        let budget = token_budget.unwrap_or(self.config.routing.token_budget)
-            .min(self.config.routing.token_budget).max(1);
+    pub fn load(
+        &self,
+        skill_ids: &[String],
+        token_budget: Option<usize>,
+    ) -> Result<serde_json::Value> {
+        let budget = token_budget
+            .unwrap_or(self.config.routing.token_budget)
+            .min(self.config.routing.token_budget)
+            .max(1);
         let effective = ((budget as f64)
-            * (1.0 - self.config.routing.budget_safety_margin.clamp(0.0, 0.5))) as usize;
+            * (1.0 - self.config.routing.budget_safety_margin.clamp(0.0, 0.5)))
+            as usize;
         let mut skills = Vec::new();
         let mut total = 0usize;
         for id in skill_ids.iter().take(3) {
@@ -240,14 +312,19 @@ impl PhantomService {
                     }
                 }
             };
-            let routable = skill.status == "approved"
-                || (skill.status == "quarantined" && skill.overridden);
+            let routable =
+                skill.status == "approved" || (skill.status == "quarantined" && skill.overridden);
             if !routable {
                 skills.push(serde_json::json!({"id": id,
                     "error": "skill is quarantined and cannot be loaded"}));
                 continue;
             }
-            let dir = self.layout.repos().join(&slug).join(&skill.commit).join(&skill.rel_path);
+            let dir = self
+                .layout
+                .repos()
+                .join(&slug)
+                .join(&skill.commit)
+                .join(&skill.rel_path);
             match hash_dir(&dir) {
                 Ok(h) if h == skill.content_hash => {}
                 _ => {
@@ -306,7 +383,9 @@ impl PhantomService {
     }
 
     fn record_load(&self, skill_id: &str) {
-        if !self.config.learning.enabled { return; }
+        if !self.config.learning.enabled {
+            return;
+        }
         if let Ok(store) = self.store.lock() {
             if store.get_meta("learning_enabled").ok().flatten().as_deref() == Some("off") {
                 return;
@@ -318,11 +397,15 @@ impl PhantomService {
     pub fn status(&self) -> Result<serde_json::Value> {
         let store = self.store.lock().unwrap();
         let (approved, quarantined, pending) = store.counts()?;
-        let repos: Vec<serde_json::Value> = store.list_repos()?.iter().map(|r| {
-            serde_json::json!({"slug": r.slug, "url": r.url,
+        let repos: Vec<serde_json::Value> = store
+            .list_repos()?
+            .iter()
+            .map(|r| {
+                serde_json::json!({"slug": r.slug, "url": r.url,
                 "last_sync_at": r.last_sync_at, "last_commit": r.last_commit,
                 "sync_status": r.sync_status})
-        }).collect();
+            })
+            .collect();
         Ok(serde_json::json!({
             "version": env!("CARGO_PKG_VERSION"),
             "gate_version": phantom_core::GATE_VERSION,
@@ -342,8 +425,12 @@ impl PhantomService {
 }
 
 fn strip_frontmatter(text: &str) -> &str {
-    let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n"))
-    else { return text };
+    let Some(rest) = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))
+    else {
+        return text;
+    };
     match rest.find("\n---") {
         Some(end) => rest[end + 4..].trim_start_matches(['\r', '\n']),
         None => text,
@@ -351,7 +438,8 @@ fn strip_frontmatter(text: &str) -> &str {
 }
 
 fn supporting_files(dir: &Path) -> Vec<String> {
-    walk_files(dir).into_iter()
+    walk_files(dir)
+        .into_iter()
         .filter(|(rel, _)| rel.to_string_lossy() != "SKILL.md")
         .map(|(_, abs)| abs.to_string_lossy().to_string())
         .collect()

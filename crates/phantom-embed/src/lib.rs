@@ -20,14 +20,20 @@ pub const MODEL_FILES: &[&str] = &[
     "tokenizer_config.json",
 ];
 
-pub fn model_dir(models_root: &Path) -> PathBuf { models_root.join(MODEL_NAME) }
+pub fn model_dir(models_root: &Path) -> PathBuf {
+    models_root.join(MODEL_NAME)
+}
 
 /// Cari file model di folder sumber (layout datar atau onnx/ seperti HF Xenova).
 fn find_model_file(src: &Path, name: &str) -> Option<PathBuf> {
     let flat = src.join(name);
-    if flat.is_file() { return Some(flat); }
+    if flat.is_file() {
+        return Some(flat);
+    }
     let nested = src.join("onnx").join(name);
-    if nested.is_file() { return Some(nested); }
+    if nested.is_file() {
+        return Some(nested);
+    }
     None
 }
 
@@ -48,7 +54,11 @@ pub fn register_model(src: &Path, models_root: &Path) -> Result<(u64, String)> {
     }
     // ONNX Runtime dimuat dinamis (ort-load-dynamic): lib ikut bundle model
     // bila ada di folder sumber (libonnxruntime.so / .dylib / onnxruntime.dll).
-    for lib in ["libonnxruntime.so", "libonnxruntime.dylib", "onnxruntime.dll"] {
+    for lib in [
+        "libonnxruntime.so",
+        "libonnxruntime.dylib",
+        "onnxruntime.dll",
+    ] {
         if let Some(from) = find_model_file(src, lib) {
             let bytes = fs::read(&from)?;
             total += bytes.len() as u64;
@@ -83,7 +93,11 @@ impl Embedder {
     pub fn load(models_root: &Path) -> Result<Embedder> {
         // Arahkan ort ke lib terdaftar bersama model bila env belum diset.
         if std::env::var_os("ORT_DYLIB_PATH").is_none() {
-            for lib in ["libonnxruntime.so", "libonnxruntime.dylib", "onnxruntime.dll"] {
+            for lib in [
+                "libonnxruntime.so",
+                "libonnxruntime.dylib",
+                "onnxruntime.dll",
+            ] {
                 let candidate = models_root.join(lib);
                 if candidate.is_file() {
                     std::env::set_var("ORT_DYLIB_PATH", &candidate);
@@ -107,9 +121,9 @@ impl Embedder {
         )
         .with_pooling(Pooling::Mean)
         .with_quantization(QuantizationMode::Dynamic);
-        let inner = TextEmbedding::try_new_from_user_defined(
-            model, InitOptionsUserDefined::default())
-            .map_err(|e| format!("gagal memuat model embedding lokal: {e}"))?;
+        let inner =
+            TextEmbedding::try_new_from_user_defined(model, InitOptionsUserDefined::default())
+                .map_err(|e| format!("gagal memuat model embedding lokal: {e}"))?;
         Ok(Embedder { inner })
     }
 
@@ -117,7 +131,9 @@ impl Embedder {
     pub fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         let mut out = Vec::with_capacity(texts.len());
         for chunk in texts.chunks(32) {
-            let vecs = self.inner.embed(chunk.to_vec(), Some(32))
+            let vecs = self
+                .inner
+                .embed(chunk, Some(32))
                 .map_err(|e| format!("embedding gagal: {e}"))?;
             out.extend(vecs);
         }
@@ -125,6 +141,10 @@ impl Embedder {
     }
 
     pub fn embed_one(&mut self, text: &str) -> Result<Vec<f32>> {
-        Ok(self.embed(&[text.to_string()])?.into_iter().next().unwrap_or_default())
+        Ok(self
+            .embed(&[text.to_string()])?
+            .into_iter()
+            .next()
+            .unwrap_or_default())
     }
 }

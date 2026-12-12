@@ -25,7 +25,7 @@ sha2 = "0.10"
 lzma-rust2 = { version = "0.15", default-features = false, features = ["std", "xz"] }
 flate2 = "1"
 tar = "0.4"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 clap = { version = "4", features = ["derive"] }
 phantom-core = { path = "crates/phantom-core" }
 phantom-store = { path = "crates/phantom-store" }
