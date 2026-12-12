@@ -285,9 +285,19 @@ fn print_json<T: Serialize>(v: &T) {
     );
 }
 
-const STARTER_DEVELOPER: &[(&str, &str)] = &[
-    ("anthropics-skills", "https://github.com/anthropics/skills"),
-    ("obra-superpowers", "https://github.com/obra/superpowers"),
+/// Starter terpin ke commit yang baseline kurasinya ditinjau terhadapnya,
+/// supaya hasil sync/karantina stabil (bukan mengikuti main bergerak).
+const STARTER_DEVELOPER: &[(&str, &str, &str)] = &[
+    (
+        "anthropics-skills",
+        "https://github.com/anthropics/skills",
+        "c82f95bc9d46711013adb11f692bcd915f559ce0",
+    ),
+    (
+        "obra-superpowers",
+        "https://github.com/obra/superpowers",
+        "22f0b463e7a5e579904dd6211a520321035526f7",
+    ),
 ];
 
 struct ScanJob {
@@ -441,9 +451,29 @@ fn baseline_for(
     Some((skill_id.to_string(), baseline_hash(&content), file))
 }
 
-fn sync_repo(ctx: &Ctx, repo: &phantom_store::Repo) -> Result<serde_json::Value> {
+fn sync_repo(ctx: &Ctx, repo_in: &phantom_store::Repo) -> Result<serde_json::Value> {
+    // Instalasi lama: baris starter belum terpin dipaksa ke pin rilis ini
+    // supaya upgrade tanpa re-init tetap stabil. Repo user tidak disentuh.
+    let mut repo_owned = repo_in.clone();
+    if repo_owned.source == "starter" {
+        if let Some((_, url, pin)) = STARTER_DEVELOPER
+            .iter()
+            .find(|(slug, _, _)| *slug == repo_owned.slug)
+        {
+            if repo_owned.pin.as_deref() != Some(pin) {
+                ctx.store
+                    .upsert_repo(&repo_owned.slug, url, "main", Some(pin), "starter")?;
+                ctx.store.audit(
+                    "starter_pin_reconcile",
+                    &serde_json::json!({"slug": repo_owned.slug, "pin": pin}),
+                )?;
+                repo_owned.pin = Some(pin.to_string());
+            }
+        }
+    }
+    let repo = &repo_owned;
     let fetch_dir = ctx.layout.staging().join(format!("fetch-{}", repo.slug));
-    let commit = phantom_sync::fetch_source(&repo.url, &fetch_dir)
+    let commit = phantom_sync::fetch_source_pinned(&repo.url, &fetch_dir, repo.pin.as_deref())
         .map_err(|e| format!("sync {} gagal: {e}", repo.slug))?;
     let skill_dirs = discover_skills(&fetch_dir);
     let mut jobs: Vec<ScanJob> = Vec::new();
@@ -762,8 +792,9 @@ fn run(cli: Cli) -> Result<i32> {
                     )
                     .into());
                 }
-                for (slug, url) in STARTER_DEVELOPER {
-                    ctx.store.upsert_repo(slug, url, "main", None, "starter")?;
+                for (slug, url, pin) in STARTER_DEVELOPER {
+                    ctx.store
+                        .upsert_repo(slug, url, "main", Some(pin), "starter")?;
                     starter_added.push(*slug);
                 }
             }
@@ -1245,13 +1276,13 @@ fn run(cli: Cli) -> Result<i32> {
                 print_json(
                     &STARTER_DEVELOPER
                         .iter()
-                        .map(|(slug, url)| serde_json::json!({"slug": slug, "url": url}))
+                        .map(|(slug, url, pin)| serde_json::json!({"slug": slug, "url": url, "pin": pin}))
                         .collect::<Vec<_>>(),
                 );
             } else {
                 println!("Starter developer (daftar alamat repo kurasi; skill tidak dibundel):");
-                for (slug, url) in STARTER_DEVELOPER {
-                    println!("  {slug}  {url}");
+                for (slug, url, pin) in STARTER_DEVELOPER {
+                    println!("  {slug}  {url} @ {pin}");
                 }
             }
             Ok(0)
