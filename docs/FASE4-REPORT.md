@@ -183,3 +183,18 @@ layak bila ada skill besar sah terbukti lolos di atas 300 dtk (Fase 0:
 
 Tidak ada push GitHub, repo publik, rilis, atau deploy di fase ini.
 CV ATS tidak disentuh.
+
+## Pembaruan publikasi (12 Des 2026)
+
+Repo publik https://github.com/fhria5/phantomskill ter-push 63/63 file
+termasuk `.github/workflows/ci.yml` dan `release.yml` (scope `workflow`
+token pemilik aktif setelah Update token). CI pertama (run 48963984215)
+merah: fmt, cargo audit (RUSTSEC-2026-0459 libsqlite3-sys/SQLite +
+izin checks), cargo deny (CDLA-Permissive-2.0 webpki-root-certs belum
+diizinkan); test Ubuntu/macOS/Windows hijau. Perbaikan 2 putaran:
+rustfmt seluruh workspace, clippy, rusqlite 0.32→0.41
+(libsqlite3-sys 0.39.1), izin CDLA-Permissive-2.0 di deny.toml,
+`checks: write` job audit, alias tipe ScanRiskMap. CI run 48965608756
+(commit d468796) **hijau semua job**: fmt+clippy, test 3 OS, cargo
+audit, cargo deny. Tag `v0.1.0`/GitHub Release/artefak rilis belum
+dijalankan; checksum ONNX Runtime 4 target masih TODO-verify.
