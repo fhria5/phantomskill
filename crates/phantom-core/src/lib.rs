@@ -95,7 +95,9 @@ impl Default for SecurityConfig {
             pass_max_risk: 20,
             hard_block_rules: DEFAULT_HARD_RULES.iter().map(|s| s.to_string()).collect(),
             hard_block_categories: vec!["Prompt Injection".into()],
-            scan_workers: 4,
+            // 0 = otomatis: clamp(available_parallelism/2, 1, 8).
+            // Nilai eksplisit lama (mis. 4) tetap dihormati.
+            scan_workers: 0,
             scan_timeout_secs: 300,
             scan_budget_secs: 0,
             scanner_path: None,
@@ -199,6 +201,9 @@ impl Config {
         if self.routing.max_skills == 0 || self.routing.max_skills > 3 {
             return Err("routing.max_skills harus 1..=3 di MVP".into());
         }
+        if self.security.scan_workers > 32 {
+            return Err("security.scan_workers harus 0 (otomatis) atau 1..=32".into());
+        }
         if !(16..=1024).contains(&self.update.max_package_mb) {
             return Err("update.max_package_mb harus 16..=1024".into());
         }
@@ -237,6 +242,48 @@ impl Config {
     pub fn to_toml(&self) -> Result<String> {
         Ok(toml::to_string_pretty(self)?)
     }
+}
+
+/// Worker pindai otomatis dari jumlah core logis: separuhnya, ter-clamp
+/// 1..=8. Cap 8 karena tiap worker = satu proses bundle pemindai;
+/// RAM adalah batas nyata, bukan CPU saja.
+pub fn auto_scan_workers(parallelism: usize) -> usize {
+    (parallelism / 2).clamp(1, 8)
+}
+
+/// Worker pindai efektif. Presedensi: flag `--concurrency` > config
+/// `security.scan_workers` eksplisit (≠0) > otomatis dari CPU.
+/// Nilai di luar 1..=32 adalah galat (flag 0 juga galat: 0 hanya
+/// berarti otomatis di config, bukan di flag).
+pub fn effective_scan_workers(flag: Option<usize>, cfg_workers: usize) -> Result<usize> {
+    let parallelism = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    effective_scan_workers_with(flag, cfg_workers, parallelism)
+}
+
+/// Sama seperti `effective_scan_workers`, parallelism diinjeksi untuk uji.
+pub fn effective_scan_workers_with(
+    flag: Option<usize>,
+    cfg_workers: usize,
+    parallelism: usize,
+) -> Result<usize> {
+    if let Some(n) = flag {
+        if !(1..=32).contains(&n) {
+            return Err(format!("--concurrency harus 1..=32, bukan {n}").into());
+        }
+        return Ok(n);
+    }
+    if cfg_workers != 0 {
+        if cfg_workers > 32 {
+            return Err(format!(
+                "security.scan_workers harus 0 (otomatis) atau 1..=32, bukan {cfg_workers}"
+            )
+            .into());
+        }
+        return Ok(cfg_workers);
+    }
+    Ok(auto_scan_workers(parallelism))
 }
 
 /// Direktori data: flag > PHANTOMSKILL_HOME > standar OS.
@@ -498,6 +545,36 @@ mod tests {
         c.update.max_package_mb = 8;
         assert!(c.validate().is_err());
         assert_eq!(Config::default().update.max_package_mb, 256);
+    }
+    #[test]
+    fn scan_workers_precedence_and_clamp() {
+        // Otomatis: separuh core, clamp 1..=8.
+        assert_eq!(auto_scan_workers(1), 1);
+        assert_eq!(auto_scan_workers(2), 1);
+        assert_eq!(auto_scan_workers(4), 2);
+        assert_eq!(auto_scan_workers(8), 4);
+        assert_eq!(auto_scan_workers(16), 8);
+        assert_eq!(auto_scan_workers(128), 8);
+        // Flag menang atas config dan CPU.
+        assert_eq!(effective_scan_workers_with(Some(3), 4, 8).unwrap(), 3);
+        assert_eq!(effective_scan_workers_with(Some(32), 0, 2).unwrap(), 32);
+        // Config eksplisit lama dihormati.
+        assert_eq!(effective_scan_workers_with(None, 4, 16).unwrap(), 4);
+        // Config 0 = otomatis.
+        assert_eq!(effective_scan_workers_with(None, 0, 8).unwrap(), 4);
+        assert_eq!(effective_scan_workers_with(None, 0, 2).unwrap(), 1);
+        // Di luar 1..=32 galat, termasuk flag 0.
+        assert!(effective_scan_workers_with(Some(0), 0, 8).is_err());
+        assert!(effective_scan_workers_with(Some(33), 0, 8).is_err());
+        assert!(effective_scan_workers_with(None, 33, 8).is_err());
+        // Default config baru otomatis; validasi menolak >32.
+        assert_eq!(Config::default().security.scan_workers, 0);
+        let mut c = Config::default();
+        c.security.scan_workers = 33;
+        assert!(c.validate().is_err());
+        let mut c = Config::default();
+        c.security.scan_workers = 4;
+        assert!(c.validate().is_ok());
     }
     #[test]
     fn slug_and_repo_slug() {

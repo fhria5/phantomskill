@@ -1,8 +1,8 @@
 //! PhantomSkill CLI (Fase 2: fondasi + routing 3 lapis + MCP STDIO).
 use clap::{Parser, Subcommand};
 use phantom_core::{
-    hash_dir, now_rfc3339, repo_slug, resolve_data_dir, sha256_file, Config, Layout, Result,
-    GATE_VERSION,
+    effective_scan_workers, hash_dir, now_rfc3339, repo_slug, resolve_data_dir, sha256_file,
+    Config, Layout, Result, GATE_VERSION,
 };
 use phantom_index::{discover_skills, parse_skill};
 use phantom_mcp::service::{route_json, skill_json, PhantomService};
@@ -13,12 +13,16 @@ use phantom_security::{
 use phantom_store::{ScanRecord, Store};
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 mod init_download;
+mod progress;
+
+use progress::{resolve_mode, Progress, ProgressChoice};
 
 #[derive(Parser)]
 #[command(
@@ -90,6 +94,16 @@ enum Command {
         repo_slug: Option<String>,
         #[arg(long)]
         strict: bool,
+        /// Worker pindai paralel 1..=32 (default: config scan_workers,
+        /// 0/kosong = otomatis separuh core, maks 8)
+        #[arg(long)]
+        concurrency: Option<usize>,
+        /// Mode progress di stderr: auto|tty|log|json|off
+        #[arg(long, value_enum, default_value_t = ProgressChoice::Auto)]
+        progress: ProgressChoice,
+        /// Tanpa progress (ringkasan tetap tampil)
+        #[arg(long)]
+        quiet: bool,
     },
     /// Daftar skill terindeks
     List {
@@ -329,10 +343,121 @@ struct ScanJob {
     baseline: Option<(String, String, PathBuf)>, // id, hash, path
 }
 
+/// Sebab job tidak menghasilkan verdict pindai normal. Semua sebab
+/// berakhir karantina (fail-closed); dibedakan hanya untuk laporan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanFailure {
+    Budget,
+    Timeout,
+    ScannerError,
+    Panic,
+}
+
 struct ScanJobResult {
     job: ScanJob,
     verdict: GateVerdict,
     record: ScanRecord,
+    failure: Option<ScanFailure>,
+}
+
+/// Hasil karantina-error untuk job yang tidak terpindai (anggaran
+/// habis / worker panik). Tidak pernah lolos.
+fn quarantine_error_result(
+    job: ScanJob,
+    scanner_version: &str,
+    reason: &str,
+    failure: ScanFailure,
+) -> ScanJobResult {
+    let verdict = GateVerdict {
+        kind: VerdictKind::Quarantine,
+        reasons: vec![reason.to_string()],
+        notes: Vec::new(),
+        gate_version: GATE_VERSION.into(),
+    };
+    let record = ScanRecord {
+        skill_id: job.skill_id.clone(),
+        content_hash: job.content_hash.clone(),
+        scanner_version: scanner_version.to_string(),
+        gate_version: GATE_VERSION.into(),
+        risk_score: None,
+        severity: None,
+        recommendation: None,
+        max_issue_severity: None,
+        analysis_completeness: None,
+        osv_mode: "local-fallback".into(),
+        baseline_id: None,
+        baseline_hash: None,
+        phantom_findings_json: "[]".into(),
+        findings_json: "[]".into(),
+        report_path: None,
+        duration_ms: Some(0),
+        verdict: "error".into(),
+        verdict_reasons_json: serde_json::to_string(&verdict.reasons).unwrap(),
+    };
+    ScanJobResult {
+        job,
+        verdict,
+        record,
+        failure: Some(failure),
+    }
+}
+
+/// Pool worker terbatas atas daftar job terurut. Indeks atomik (bukan
+/// antrean LIFO): job diambil sesuai urutan daftar, hasil dikembalikan
+/// terurut indeks job apa pun concurrency-nya, supaya output dan
+/// urutan `scan_reports` deterministik antar-run. Worker yang panik
+/// tidak menggantung pool: indeks job-nya dikembalikan di daftar
+/// kedua untuk dikarantina pemanggil (fail-closed), worker lain lanjut.
+fn run_pool<J, R, F, D>(jobs: Vec<J>, workers: usize, work: F, on_done: D) -> (Vec<R>, Vec<usize>)
+where
+    J: Send,
+    R: Send,
+    F: Fn(J) -> R + Sync,
+    D: Fn(Option<&R>) + Sync,
+{
+    let total = jobs.len();
+    let slots: Vec<Mutex<Option<J>>> = jobs.into_iter().map(|j| Mutex::new(Some(j))).collect();
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<(usize, R)>> = Mutex::new(Vec::new());
+    let panicked: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    let n_workers = workers.max(1).min(total.max(1));
+    std::thread::scope(|scope| {
+        for _ in 0..n_workers {
+            scope.spawn(|| loop {
+                let idx = next.fetch_add(1, Ordering::SeqCst);
+                if idx >= total {
+                    break;
+                }
+                let job = slots[idx]
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("slot job diambil dua kali");
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(job))) {
+                    Ok(result) => {
+                        on_done(Some(&result));
+                        results.lock().unwrap().push((idx, result));
+                    }
+                    Err(_) => {
+                        on_done(None);
+                        panicked.lock().unwrap().push(idx);
+                    }
+                }
+            });
+        }
+    });
+    let mut results = results.into_inner().unwrap();
+    results.sort_by_key(|(idx, _)| *idx);
+    let mut panicked = panicked.into_inner().unwrap();
+    panicked.sort_unstable();
+    (results.into_iter().map(|(_, r)| r).collect(), panicked)
+}
+
+struct SyncOptions {
+    concurrency: Option<usize>,
+    progress: ProgressChoice,
+    quiet: bool,
+    json: bool,
 }
 
 fn run_scan_job(
@@ -377,6 +502,13 @@ fn run_scan_job(
             Some("bundle pemindai belum terdaftar (jalankan init --scanner-path)".into()),
         ),
     };
+    let failure = scan_error.as_ref().map(|e| {
+        if e.starts_with("pindai timeout") {
+            ScanFailure::Timeout
+        } else {
+            ScanFailure::ScannerError
+        }
+    });
     let completion = report
         .as_ref()
         .map(|r| completion_inspection(&job.skill_dir, r));
@@ -449,6 +581,7 @@ fn run_scan_job(
         job,
         verdict,
         record,
+        failure,
     }
 }
 
@@ -473,7 +606,12 @@ fn baseline_for(
     Some((skill_id.to_string(), baseline_hash(&content), file))
 }
 
-fn sync_repo(ctx: &Ctx, repo_in: &phantom_store::Repo) -> Result<serde_json::Value> {
+fn sync_repo(
+    ctx: &Ctx,
+    repo_in: &phantom_store::Repo,
+    opts: &SyncOptions,
+) -> Result<serde_json::Value> {
+    let started = Instant::now();
     // Instalasi lama: baris starter belum terpin dipaksa ke pin rilis ini
     // supaya upgrade tanpa re-init tetap stabil. Repo user tidak disentuh.
     let mut repo_owned = repo_in.clone();
@@ -532,66 +670,47 @@ fn sync_repo(ctx: &Ctx, repo_in: &phantom_store::Repo) -> Result<serde_json::Val
         metas.insert(skill_id, (meta, dir.clone()));
     }
 
-    // Pindai paralel terbatas + anggaran waktu total.
-    let workers = ctx.config.security.scan_workers.max(1);
+    // Pindai paralel terbatas + anggaran waktu total. Job terurut
+    // skill_id dan hasil terurut sama, apa pun concurrency-nya.
+    let workers = effective_scan_workers(opts.concurrency, ctx.config.security.scan_workers)?;
     let budget = ctx.config.security.scan_budget_secs;
-    let started = Instant::now();
-    let queue = Arc::new(Mutex::new(jobs.into_iter().collect::<Vec<_>>()));
-    let results: Arc<Mutex<Vec<ScanJobResult>>> = Arc::new(Mutex::new(Vec::new()));
-    let total_jobs = queue.lock().unwrap().len();
-    let done = Arc::new(Mutex::new(0usize));
-    let mut handles = Vec::new();
-    for _ in 0..workers.min(total_jobs.max(1)) {
-        let queue = Arc::clone(&queue);
-        let results = Arc::clone(&results);
-        let done = Arc::clone(&done);
-        let cfg = ctx.config.clone();
-        let exe = ctx.scanner_executable();
-        let osv_dir = ctx.layout.osv();
-        let reports_dir = ctx.layout.reports();
-        let version = ctx.scanner_version();
-        handles.push(std::thread::spawn(move || loop {
-            let job = {
-                let mut q = queue.lock().unwrap();
-                q.pop()
-            };
-            let Some(job) = job else { break };
-            let over_budget = budget > 0 && started.elapsed().as_secs() >= budget;
+    let scan_started = Instant::now();
+    jobs.sort_by(|a, b| a.skill_id.cmp(&b.skill_id));
+    let total_jobs = jobs.len();
+    let job_meta: Vec<(String, String)> = jobs
+        .iter()
+        .map(|j| (j.skill_id.clone(), j.content_hash.clone()))
+        .collect();
+    let mode = resolve_mode(
+        opts.progress,
+        opts.json,
+        opts.quiet,
+        std::io::stderr().is_terminal(),
+        std::env::var_os("NO_COLOR").is_some(),
+        std::env::var("TERM").map(|t| t == "dumb").unwrap_or(false),
+    );
+    let progress = Progress::new(mode, &repo.slug, total_jobs, cached, workers);
+    let cfg = &ctx.config;
+    let exe = ctx.scanner_executable();
+    let osv_dir = ctx.layout.osv();
+    let reports_dir = ctx.layout.reports();
+    let version = ctx.scanner_version();
+    let (mut results, panicked) = run_pool(
+        jobs,
+        workers,
+        |job| {
+            let job_started = Instant::now();
+            let over_budget = budget > 0 && scan_started.elapsed().as_secs() >= budget;
             let result = if over_budget {
-                let verdict = GateVerdict {
-                    kind: VerdictKind::Quarantine,
-                    reasons: vec!["anggaran waktu pindai habis; belum terpindai".into()],
-                    notes: Vec::new(),
-                    gate_version: GATE_VERSION.into(),
-                };
-                let record = ScanRecord {
-                    skill_id: job.skill_id.clone(),
-                    content_hash: job.content_hash.clone(),
-                    scanner_version: version.clone(),
-                    gate_version: GATE_VERSION.into(),
-                    risk_score: None,
-                    severity: None,
-                    recommendation: None,
-                    max_issue_severity: None,
-                    analysis_completeness: None,
-                    osv_mode: "local-fallback".into(),
-                    baseline_id: None,
-                    baseline_hash: None,
-                    phantom_findings_json: "[]".into(),
-                    findings_json: "[]".into(),
-                    report_path: None,
-                    duration_ms: Some(0),
-                    verdict: "error".into(),
-                    verdict_reasons_json: serde_json::to_string(&verdict.reasons).unwrap(),
-                };
-                ScanJobResult {
+                quarantine_error_result(
                     job,
-                    verdict,
-                    record,
-                }
+                    &version,
+                    "anggaran waktu pindai habis; belum terpindai",
+                    ScanFailure::Budget,
+                )
             } else {
                 run_scan_job(
-                    &cfg,
+                    cfg,
                     exe.clone(),
                     osv_dir.clone(),
                     reports_dir.clone(),
@@ -599,22 +718,39 @@ fn sync_repo(ctx: &Ctx, repo_in: &phantom_store::Repo) -> Result<serde_json::Val
                     job,
                 )
             };
-            let mut d = done.lock().unwrap();
-            *d += 1;
-            eprint!("\rMemindai {}/{} skill...", *d, total_jobs);
-            let _ = std::io::stderr().flush();
-            results.lock().unwrap().push(result);
-        }));
+            (result, job_started.elapsed())
+        },
+        |done| match done {
+            Some((result, duration)) => {
+                progress.job_done(result.verdict.kind == VerdictKind::Pass, *duration)
+            }
+            // Worker panik: job dikarantina di bawah, hitungan berjalan
+            // tetap maju sebagai karantina.
+            None => progress.job_done(false, Duration::ZERO),
+        },
+    );
+    let mut results: Vec<ScanJobResult> = results.drain(..).map(|(r, _)| r).collect();
+    for idx in &panicked {
+        let (skill_id, content_hash) = &job_meta[*idx];
+        results.push(quarantine_error_result(
+            ScanJob {
+                skill_id: skill_id.clone(),
+                skill_dir: PathBuf::new(),
+                content_hash: content_hash.clone(),
+                baseline: None,
+            },
+            &version,
+            "worker pindai panik; belum terpindai",
+            ScanFailure::Panic,
+        ));
     }
-    for h in handles {
-        let _ = h.join();
-    }
-    if total_jobs > 0 {
-        eprintln!();
-    }
-    let results = Arc::try_unwrap(results)
-        .map(|m| m.into_inner().unwrap())
-        .unwrap_or_default();
+    results.sort_by(|a, b| a.job.skill_id.cmp(&b.job.skill_id));
+    let count_failure =
+        |kind: ScanFailure| results.iter().filter(|r| r.failure == Some(kind)).count();
+    let budget_exceeded = count_failure(ScanFailure::Budget);
+    let timeouts = count_failure(ScanFailure::Timeout);
+    let scanner_errors = count_failure(ScanFailure::ScannerError);
+    let worker_panics = count_failure(ScanFailure::Panic);
     let mut verdict_by_id: BTreeMap<String, VerdictKind> = BTreeMap::new();
     for r in &results {
         ctx.store.insert_scan(&r.record)?;
@@ -683,18 +819,32 @@ fn sync_repo(ctx: &Ctx, repo_in: &phantom_store::Repo) -> Result<serde_json::Val
     }
     let removed = ctx.store.mark_removed_upstream(repo.id, &seen_ids)?;
     ctx.store.mark_repo_synced(&repo.slug, &commit, "ok")?;
+    let duration_secs = started.elapsed().as_secs();
     ctx.store.audit(
         "sync",
         &serde_json::json!({
             "repo": repo.slug, "commit": commit, "skills": seen_ids.len(),
             "approved": approved, "quarantined": quarantined, "cached": cached, "removed": removed,
+            "workers": workers, "budget_exceeded": budget_exceeded, "timeouts": timeouts,
+            "scanner_errors": scanner_errors, "worker_panics": worker_panics,
         }),
     )?;
+    progress.repo_done(
+        &commit,
+        seen_ids.len(),
+        approved,
+        quarantined,
+        results.len(),
+        cached,
+        duration_secs,
+    );
     Ok(serde_json::json!({
         "repo": repo.slug, "commit": commit, "skills": seen_ids.len(),
         "approved": approved, "quarantined": quarantined,
         "scanned": results.len(), "cached": cached, "removed_upstream": removed,
-        "duration_secs": started.elapsed().as_secs(),
+        "workers": workers, "budget_exceeded": budget_exceeded, "timeouts": timeouts,
+        "scanner_errors": scanner_errors, "worker_panics": worker_panics,
+        "duration_secs": duration_secs,
     }))
 }
 
@@ -975,8 +1125,19 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Sync {
             repo_slug,
             strict: _,
+            concurrency,
+            progress,
+            quiet,
         } => {
             let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
+            // Validasi concurrency sebelum fetch/pindai apa pun.
+            effective_scan_workers(concurrency, ctx.config.security.scan_workers)?;
+            let opts = SyncOptions {
+                concurrency,
+                progress,
+                quiet,
+                json,
+            };
             let repos = match &repo_slug {
                 Some(slug) => vec![ctx
                     .store
@@ -991,14 +1152,14 @@ fn run(cli: Cli) -> Result<i32> {
             }
             let mut summaries = Vec::new();
             for repo in &repos {
-                summaries.push(sync_repo(&ctx, repo)?);
+                summaries.push(sync_repo(&ctx, repo, &opts)?);
             }
             if json {
                 print_json(&summaries);
             } else {
                 for s in &summaries {
                     println!(
-                        "{} @ {}: {} skill, {} lolos, {} karantina, {} dipindai, {} cache",
+                        "{} @ {}: {} skill, {} lolos, {} karantina, {} dipindai, {} cache, {} dtk, {} worker",
                         s["repo"].as_str().unwrap_or(""),
                         &s["commit"].as_str().unwrap_or("")
                             [..12.min(s["commit"].as_str().unwrap_or("").len())],
@@ -1006,7 +1167,9 @@ fn run(cli: Cli) -> Result<i32> {
                         s["approved"],
                         s["quarantined"],
                         s["scanned"],
-                        s["cached"]
+                        s["cached"],
+                        s["duration_secs"],
+                        s["workers"]
                     );
                 }
             }
@@ -1614,5 +1777,80 @@ fn run(cli: Cli) -> Result<i32> {
                 Ok(0)
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::run_pool;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn pool_results_deterministic_across_concurrency() {
+        // Job selesai tidak berurutan (job awal paling lambat), hasil
+        // tetap terurut indeks pada concurrency berapa pun.
+        for workers in [1usize, 2, 8] {
+            let (results, panicked) = run_pool(
+                (0..12).collect::<Vec<_>>(),
+                workers,
+                |i| {
+                    std::thread::sleep(std::time::Duration::from_millis((12 - i) as u64 * 2));
+                    i * 10
+                },
+                |_| {},
+            );
+            assert_eq!(results, (0..12).map(|i| i * 10).collect::<Vec<_>>());
+            assert!(panicked.is_empty());
+        }
+    }
+
+    #[test]
+    fn pool_panic_job_reported_others_finish() {
+        let done = AtomicUsize::new(0);
+        let (results, panicked) = run_pool(
+            (0..6).collect::<Vec<_>>(),
+            2,
+            |i| {
+                if i == 3 {
+                    panic!("fixture panik");
+                }
+                i
+            },
+            |_| {
+                done.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        assert_eq!(results, vec![0, 1, 2, 4, 5]);
+        assert_eq!(panicked, vec![3]);
+        // on_done dipanggil untuk semua job, termasuk yang panik.
+        assert_eq!(done.load(Ordering::SeqCst), 6);
+    }
+
+    #[test]
+    fn pool_actually_parallel_and_bounded() {
+        for (workers, expect_max) in [(1usize, 1usize), (4, 4)] {
+            let current = AtomicUsize::new(0);
+            let max_seen = AtomicUsize::new(0);
+            let (results, _) = run_pool(
+                (0..8).collect::<Vec<_>>(),
+                workers,
+                |i| {
+                    let now = current.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_seen.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    current.fetch_sub(1, Ordering::SeqCst);
+                    i
+                },
+                |_| {},
+            );
+            assert_eq!(results.len(), 8);
+            assert_eq!(max_seen.load(Ordering::SeqCst), expect_max);
+        }
+    }
+
+    #[test]
+    fn pool_empty_jobs() {
+        let (results, panicked) = run_pool(Vec::<usize>::new(), 4, |i| i, |_| {});
+        assert!(results.is_empty() && panicked.is_empty());
     }
 }

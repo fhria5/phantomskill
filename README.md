@@ -132,7 +132,13 @@ packages from v0.1.3 are still accepted there).
 
 The first sync scans every skill, so it takes a while (roughly 20
 seconds per skill; the starter set is 35 skills — expect on the order
-of 10-25 minutes; there is no measured under-10-minute install). Later
+of 10-25 minutes; there is no measured under-10-minute install).
+Scanning runs in parallel: by default half your CPU cores, capped at
+8 workers (`sync --concurrency <1-32>` overrides; each worker is one
+scanner process, so RAM is the real limit on small machines). Progress
+with an ETA shows on stderr; `--quiet` hides it, `--progress
+tty|log|json|off` forces a mode, and with `--json` stdout stays pure
+JSON while progress events go to stderr as JSON lines. Later
 syncs reuse cached verdicts and only rescan what changed. You do not
 need to install Python, Node, or Docker yourself; the scanner bundle
 carries its own isolated runtime and the model bundle carries ONNX

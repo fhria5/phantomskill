@@ -1,7 +1,9 @@
 # PhantomSkill v0.2.0 — Spesifikasi Teknis & Rencana Implementasi
 
-Status: **PR1 terimplementasi** (init unduh + installer + baselines ikut
-rilis + manifest v2; laporan `docs/PR1-V0.2.0-REPORT.md`). PR2–PR4 belum.
+Status: **PR1+PR2 terimplementasi** (PR1: init unduh + installer +
+baselines ikut rilis + manifest v2, laporan `docs/PR1-V0.2.0-REPORT.md`;
+PR2: concurrency + progress §2.2–§2.3, laporan
+`docs/PR2-V0.2.0-REPORT.md`). PR3–PR4 belum.
 Empat keputusan pemilik 13 Des 2026 **terkunci** (§10): prefix crates.io
 `phantomskill-*` (crate binary `phantomskill-cli`, output `phantomskill`,
 rename di PR4); Homebrew tap `fhria5/homebrew-tap` dibuat manual pemilik,
