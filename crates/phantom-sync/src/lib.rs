@@ -52,6 +52,13 @@ pub fn is_local_path(url: &str) -> bool {
 }
 
 pub fn fetch_source(url: &str, dest: &Path) -> Result<String> {
+    fetch_source_pinned(url, dest, None)
+}
+
+/// Ambil sumber; bila `pin` berupa SHA commit 40-hex dan URL repo
+/// github.com, unduh tarball commit persis itu (bukan branch bergerak)
+/// sehingga hasil sync/pindai stabil dan baseline terikat commit sama.
+pub fn fetch_source_pinned(url: &str, dest: &Path, pin: Option<&str>) -> Result<String> {
     if dest.exists() {
         fs::remove_dir_all(dest)?;
     }
@@ -59,13 +66,91 @@ pub fn fetch_source(url: &str, dest: &Path) -> Result<String> {
         fs::create_dir_all(parent)?;
     }
     if is_local_path(url) {
-        LocalDirSource { path: url.into() }.fetch(dest)
-    } else {
-        GitHubSource {
-            url: url.to_string(),
-        }
-        .fetch(dest)
+        return LocalDirSource { path: url.into() }.fetch(dest);
     }
+    if let Some(pin) = pin {
+        return fetch_github_tarball(url, dest, pin);
+    }
+    GitHubSource {
+        url: url.to_string(),
+    }
+    .fetch(dest)
+}
+
+fn github_owner_repo(url: &str) -> Option<(String, String)> {
+    let rest = url
+        .trim_end_matches('/')
+        .strip_suffix(".git")
+        .unwrap_or(url.trim_end_matches('/'));
+    let path = rest
+        .strip_prefix("https://github.com/")
+        .or_else(|| rest.strip_prefix("http://github.com/"))?;
+    let mut parts = path.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    if parts.next().is_some() || owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some((owner.to_string(), repo.to_string()))
+}
+
+fn fetch_github_tarball(url: &str, dest: &Path, pin: &str) -> Result<String> {
+    if pin.len() != 40 || !pin.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("pin bukan SHA commit 40-hex: {pin}").into());
+    }
+    let (owner, repo) = github_owner_repo(url)
+        .ok_or_else(|| format!("pin hanya didukung untuk repo github.com: {url}"))?;
+    let tarball = format!("https://codeload.github.com/{owner}/{repo}/tar.gz/{pin}");
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("phantomskill")
+        .build()
+        .map_err(|e| format!("klien unduh gagal: {e}"))?;
+    let resp = client
+        .get(&tarball)
+        .send()
+        .map_err(|e| format!("unduh tarball terpin gagal: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("unduh tarball terpin gagal: HTTP {}", resp.status()).into());
+    }
+    let bytes = resp
+        .bytes()
+        .map_err(|e| format!("baca tarball terpin gagal: {e}"))?;
+    fs::create_dir_all(dest)?;
+    let gz = flate2::read::GzDecoder::new(&bytes[..]);
+    let mut archive = tar::Archive::new(gz);
+    for entry in archive
+        .entries()
+        .map_err(|e| format!("tarball terpin rusak: {e}"))?
+    {
+        let mut entry = entry.map_err(|e| format!("tarball terpin rusak: {e}"))?;
+        let path = entry
+            .path()
+            .map_err(|e| format!("path tarball tidak valid: {e}"))?
+            .into_owned();
+        // Buang komponen pertama "<repo>-<pin>/"; tolak path keluar dest.
+        let mut comps = path.components();
+        let _root = comps.next();
+        let rel: std::path::PathBuf = comps.collect();
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        if rel.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir | std::path::Component::RootDir
+            )
+        }) {
+            return Err(format!("path tarball keluar folder: {}", path.display()).into());
+        }
+        let target = dest.join(&rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        entry
+            .unpack(&target)
+            .map_err(|e| format!("ekstrak tarball terpin gagal: {e}"))?;
+    }
+    Ok(pin.to_string())
 }
 
 pub fn copy_dir(src: &Path, dest: &Path) -> Result<()> {
@@ -96,6 +181,23 @@ pub fn copy_dir(src: &Path, dest: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pin_validation_and_github_url() {
+        assert_eq!(
+            github_owner_repo("https://github.com/anthropics/skills"),
+            Some(("anthropics".into(), "skills".into()))
+        );
+        assert_eq!(
+            github_owner_repo("https://github.com/obra/superpowers.git"),
+            Some(("obra".into(), "superpowers".into()))
+        );
+        assert!(github_owner_repo("https://example.com/a/b").is_none());
+        let dest = std::env::temp_dir().join("phantom-sync-pin-bad");
+        assert!(
+            fetch_source_pinned("https://github.com/anthropics/skills", &dest, Some("main"))
+                .is_err()
+        );
+    }
     #[test]
     fn local_source_copy_and_version() {
         let base = std::env::temp_dir().join(format!("phantom-sync-{}", std::process::id()));
