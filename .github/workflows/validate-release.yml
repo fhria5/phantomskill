@@ -58,7 +58,7 @@ jobs:
         run: |
           cd dl
           if [ "$TARGET" = "windows-x64" ]; then
-            unzip -o "phantomskill-$TARGET.zip"
+            python3 -m zipfile -e "phantomskill-$TARGET.zip" .
             BIN=./phantomskill.exe
           else
             xz -dk "phantomskill-$TARGET.xz"
