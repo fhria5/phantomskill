@@ -41,7 +41,9 @@ From the latest release on the project's GitHub Releases page, download
 into a folder the user approves:
 
 - `phantomskill-<target>.xz` (Windows: `phantomskill-<target>.zip`)
-- `phantomskill-scanner-<version>-<target>.tar.xz`
+- `phantomskill-scanner-<version>-<target>.tar.xz` (the exact file names
+  and `<version>` are the `file` fields in `manifest.json`; filter
+  `packages[]` by `name` + your `target`)
 - `phantomskill-model-all-MiniLM-L6-v2-quantized-<target>.tar.xz`
 - `manifest.json`
 
@@ -52,10 +54,13 @@ Total download is about 59-79 MB depending on platform (Linux x64
 
 Compute the SHA-256 of the binary archive and compare it with the
 `phantomskill` entry for your target in `manifest.json`. **Stop if it
-does not match.** Then extract it (`xz -d` / `tar` on Linux/macOS,
-expand the zip on Windows) and place the `phantomskill` executable where
-the user wants it (for example `~/.local/bin/`). Make it executable on
-Linux/macOS (`chmod +x`).
+does not match.** Then extract it: `xz -dk phantomskill-<target>.xz` produces a
+file named `phantomskill-<target>` — rename it to `phantomskill`
+(Windows: expand the zip, it contains `phantomskill.exe`). Place it
+where the user wants it (for example `~/.local/bin/`), `chmod +x` on
+Linux/macOS, and use its **absolute path** in every later step unless
+that folder is on the user's `PATH`. Verify with
+`/absolute/path/to/phantomskill --version`.
 
 ### 4. Initialize (scanner + model + starter repositories)
 
@@ -81,19 +86,24 @@ phantomskill index
 phantomskill doctor
 ```
 
-Warn the user first: the first sync clones the starter repositories
-(anthropics/skills, obra/superpowers — 35 skills) and security-scans
+Warn the user first: the first sync downloads the starter repositories
+(anthropics/skills, obra/superpowers — 35 skills, pinned to reviewed
+commits, needs network access to GitHub) and security-scans
 every skill, roughly 20 seconds per skill, so expect on the order of
 10–25 minutes depending on the machine. Skills that fail the scan are
 quarantined and will never be loaded; that is expected behavior, not an
 error. Report how many skills were approved and how many quarantined
 (`phantomskill list`, `phantomskill quarantine list`).
 
-Optionally, with the user's approval, install the curated starter
-baselines from this repository's `starter/baselines/` folder
-(`phantomskill baseline add <skill_id> <file.yaml> --reason "curated starter baseline"`)
-and run `phantomskill sync` again; this approves a few more reviewed
-starter skills.
+Without baselines, expect roughly half the starter skills quarantined
+(17 approved / 18 quarantined measured on v0.1.0); the 23.5% figure in
+the README is after baselines. Optionally, with the user's approval,
+install the curated starter baselines: they live in this repository's
+`starter/baselines/` folder (not in the release assets — clone or
+download the repo), one YAML per skill, e.g.
+`phantomskill baseline add anthropics-skills/frontend-design starter/baselines/anthropics-skills/frontend-design.yaml --reason "curated starter baseline"`,
+then run `phantomskill sync` again (a few minutes; only changed skills
+rescan). This approves a few more reviewed starter skills.
 
 ### 6. Register the MCP server
 
@@ -122,6 +132,11 @@ Run one example task and show the user the result:
 ```bash
 phantomskill route "Build a landing page for a coffee shop"
 ```
+
+Note: without baselines this smoke test may return `no_match` because
+the matching starter skill is quarantined — that is expected gate
+behavior, not a failed install. With baselines installed it should
+select a frontend/design skill.
 
 Then report a short summary: version installed, where the binary and data
 live, skills approved/quarantined, MCP registration done, and the smoke
