@@ -5,4 +5,7 @@ edition.workspace = true
 license.workspace = true
 [dependencies]
 phantom-core.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+flate2.workspace = true
+tar.workspace = true
 gix = { version = "0.78", default-features = false, features = ["blocking-network-client", "blocking-http-transport-reqwest-rust-tls", "worktree-mutation"] }
