@@ -105,3 +105,13 @@ jobs:
           "$BIN" --json route "Build a landing page for a coffee shop" | tee route-after.json
           grep -q coffee-landing route-after.json
           "$BIN" --json doctor
+
+      - name: Diagnosis bila gagal (alasan karantina fixture)
+        if: failure()
+        run: |
+          cd dl
+          if [ "$TARGET" = "windows-x64" ]; then BIN=./phantomskill.exe; else BIN=./phantomskill; fi
+          export PHANTOMSKILL_HOME="$PWD/data"
+          "$BIN" --json quarantine list || true
+          "$BIN" --json quarantine show fixture/coffee-landing || true
+          ls -R data/scanner | head -50 || true
