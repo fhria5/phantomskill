@@ -1,0 +1,99 @@
+# Build MCPB bundles from the verified release binaries, upload them to
+# the existing GitHub Release, then publish packaging/registry/server.json
+# to the Official MCP Registry via GitHub Actions OIDC (no interactive
+# login, no long-lived secret). Manual dispatch by the owner only.
+# Honesty: a bundle install is NOT one-click ready; first
+# init+sync+index takes 10-25 minutes (stated in each manifest).
+name: Publish MCPB bundles + MCP Registry
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag whose binaries are bundled (e.g. v0.2.2)"
+        required: true
+        default: "v0.2.2"
+      publish_registry:
+        description: "Also publish to the Official MCP Registry"
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download release binary packages and verify checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          mkdir -p dl
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dl \
+            --pattern 'SHA256SUMS' \
+            --pattern 'phantomskill-linux-x64.tar.gz' \
+            --pattern 'phantomskill-linux-arm64.tar.gz' \
+            --pattern 'phantomskill-macos-arm64.tar.gz' \
+            --pattern 'phantomskill-windows-x64.zip'
+          cd dl
+          grep -E 'phantomskill-(linux-x64|linux-arm64|macos-arm64)\.tar\.gz|phantomskill-windows-x64\.zip' SHA256SUMS | sha256sum -c -
+
+      - name: Pack one MCPB bundle per platform
+        run: |
+          mkdir -p out
+          for t in linux-x64 linux-arm64 macos-arm64; do
+            mkdir -p "stage/$t/server"
+            tar xzf "dl/phantomskill-$t.tar.gz" -C "stage/$t/server"
+            cp "packaging/mcpb/$t/manifest.json" "stage/$t/"
+            cp assets/logo-400.png "stage/$t/icon.png"
+            chmod +x "stage/$t/server/phantomskill"
+          done
+          mkdir -p stage/windows-x64/server
+          unzip -o -q dl/phantomskill-windows-x64.zip -d stage/windows-x64/server
+          cp packaging/mcpb/windows-x64/manifest.json stage/windows-x64/
+          cp assets/logo-400.png stage/windows-x64/icon.png
+          for t in linux-x64 linux-arm64 macos-arm64 windows-x64; do
+            npx -y @anthropic-ai/mcpb@2.1.2 validate "stage/$t/manifest.json"
+            npx -y @anthropic-ai/mcpb@2.1.2 pack "stage/$t" "out/phantomskill-$t.mcpb"
+          done
+          ./stage/linux-x64/server/phantomskill --version
+          ls -la out
+          sha256sum out/*.mcpb | tee bundle-sha256.txt
+
+      - name: Upload bundles to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release upload "$TAG" out/*.mcpb --repo "$GITHUB_REPOSITORY" --clobber
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[] | select(.name | endswith(".mcpb")) | "\(.name) \(.size) \(.digest)"'
+
+      - name: Stamp fileSha256 into server.json and validate
+        if: ${{ inputs.publish_registry }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          d = json.load(open("packaging/registry/server.json"))
+          for p in d["packages"]:
+              fn = p["identifier"].rsplit("/", 1)[-1]
+              p["fileSha256"] = hashlib.sha256(pathlib.Path("out", fn).read_bytes()).hexdigest()
+          json.dump(d, open("server-stamped.json", "w"), indent=2)
+          print(json.dumps(d, indent=2))
+          PY
+          curl -fsSL -o mcp-publisher.tar.gz \
+            "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz"
+          tar xzf mcp-publisher.tar.gz
+          ./mcp-publisher validate server-stamped.json
+
+      - name: Publish to the Official MCP Registry (OIDC)
+        if: ${{ inputs.publish_registry }}
+        run: |
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish server-stamped.json
