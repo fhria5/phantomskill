@@ -13,7 +13,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/fhria5/phantomskill/releases/download/v0.2.2/phantomskill-linux-x64.mcpb",
       "version": "0.2.2",
-      "fileSha256": "<64-hex-lowercase-of-uploaded-file>",
+      "fileSha256": "2e03b4138466a317027c96072ae9d40a1cdde0862d6bd8d3006c4729ff5c5d66",
       "transport": {
         "type": "stdio"
       }
@@ -22,7 +22,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/fhria5/phantomskill/releases/download/v0.2.2/phantomskill-linux-arm64.mcpb",
       "version": "0.2.2",
-      "fileSha256": "<64-hex-lowercase-of-uploaded-file>",
+      "fileSha256": "ddf6d0410a9ddf3e5f8abe8e01affb28ed19dff157403f616ca21d0f3e4b18ea",
       "transport": {
         "type": "stdio"
       }
@@ -31,7 +31,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/fhria5/phantomskill/releases/download/v0.2.2/phantomskill-macos-arm64.mcpb",
       "version": "0.2.2",
-      "fileSha256": "<64-hex-lowercase-of-uploaded-file>",
+      "fileSha256": "7f9fa3f251d51708f92a58028b0411b57c1e6fe3b755af0993d034e7924c1050",
       "transport": {
         "type": "stdio"
       }
@@ -40,7 +40,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/fhria5/phantomskill/releases/download/v0.2.2/phantomskill-windows-x64.mcpb",
       "version": "0.2.2",
-      "fileSha256": "<64-hex-lowercase-of-uploaded-file>",
+      "fileSha256": "3a6ef5edc7e0e9ef8fc3c5c1ac7fab587cc4aa3025b66986e550dc4d7845f1ca",
       "transport": {
         "type": "stdio"
       }
