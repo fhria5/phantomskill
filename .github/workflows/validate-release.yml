@@ -114,7 +114,7 @@ jobs:
           cd dl
           if [ "$TARGET" = "windows-x64" ]; then
             BIN=./phantomskill.exe
-            cmd //c mklink /J data-link data
+            MSYS_NO_PATHCONV=1 cmd /c "mklink /J data-link data"
           else
             BIN=./phantomskill
             ln -s "$PWD/data" data-link
