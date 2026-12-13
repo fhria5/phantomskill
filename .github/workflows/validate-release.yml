@@ -106,6 +106,65 @@ jobs:
           grep -q coffee-landing route-after.json
           "$BIN" --json doctor
 
+      # v0.2.2: data-dir ber-symlink (dotfiles/disk eksternal//tmp macOS)
+      # dulu membuat scanner menolak semua skill diam-diam. Uji jalur
+      # symlink/junction + contoh route resmi README + MCP phantom_route.
+      - name: Data-dir symlink + route resmi + MCP phantom_route
+        run: |
+          cd dl
+          if [ "$TARGET" = "windows-x64" ]; then
+            BIN=./phantomskill.exe
+            cmd //c mklink /J data-link data
+          else
+            BIN=./phantomskill
+            ln -s "$PWD/data" data-link
+          fi
+          export PHANTOMSKILL_HOME="$PWD/data-link"
+          "$BIN" --json doctor | tee doctor-symlink.json
+          time "$BIN" --json sync | tee sync-symlink.json
+          "$BIN" --json route "Design and build a landing page for a coffee shop" \
+            | tee route-official.json
+          grep -q coffee-landing route-official.json
+          BIN="$BIN" python3 - <<'PY'
+          import json, os, subprocess
+          msgs = [
+              {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+               "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+                          "clientInfo": {"name": "validate", "version": "1"}}},
+              {"jsonrpc": "2.0", "method": "notifications/initialized"},
+              {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+              {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+               "params": {"name": "phantom_route",
+                          "arguments": {"task": "Design and build a landing page for a coffee shop"}}},
+          ]
+          inp = "\n".join(json.dumps(m) for m in msgs) + "\n"
+          p = subprocess.run([os.environ["BIN"], "mcp", "serve"], input=inp,
+                             capture_output=True, text=True, timeout=120)
+          print(p.stdout)
+          assert p.returncode == 0, p.stderr
+          replies = {json.loads(l)["id"]: json.loads(l)
+                     for l in p.stdout.splitlines() if l.strip()}
+          tools = [t["name"] for t in replies[2]["result"]["tools"]]
+          assert "phantom_route" in tools, tools
+          assert "coffee-landing" in json.dumps(replies[3]), replies[3]
+          print("MCP phantom_route OK:", tools)
+          PY
+
+      # Installer resmi dari aset rilis ini, terpin ke tag yang diuji.
+      - name: Installer terpin tag ini
+        run: |
+          cd dl
+          export PHANTOMSKILL_VERSION="$TAG"
+          export PHANTOMSKILL_NO_INIT=1
+          export PHANTOMSKILL_INSTALL_DIR="$PWD/installer-bin"
+          if [ "$TARGET" = "windows-x64" ]; then
+            pwsh -NoProfile -File ./install.ps1
+            ./installer-bin/phantomskill.exe --version
+          else
+            sh ./install.sh
+            ./installer-bin/phantomskill --version
+          fi
+
       - name: Diagnosis bila gagal (alasan karantina fixture)
         if: failure()
         run: |
