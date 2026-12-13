@@ -1,6 +1,6 @@
 //! Lapisan aplikasi bersama CLI + MCP: indeks, route, load, search, status.
 //! Hanya skill approved (atau karantina dengan override manusia aktif)
-//! yang pernah keluar dari sini. Skill karantina tidak pernah dimuat.
+//! yang pernah keluar dari sini. Quarantined skills tidak pernah dimuat.
 use phantomskill_core::{
     estimate_tokens, hash_dir, sha256_hex, walk_files, Config, Layout, Result,
 };
@@ -63,7 +63,7 @@ impl PhantomService {
             if self.config.embedding.enabled && model_present(&self.layout.models()) {
                 match Embedder::load(&self.layout.models()) {
                     Ok(e) => *slot = Some(e),
-                    Err(err) => eprintln!("[phantomskill] embedding tidak tersedia: {err}"),
+                    Err(err) => eprintln!("[phantomskill] embedding unavailable: {err}"),
                 }
             }
         }
@@ -293,7 +293,7 @@ impl PhantomService {
                 total_est_tokens: 0,
                 token_budget: token_budget.unwrap_or(self.config.routing.token_budget),
                 embedding: "unavailable".into(),
-                reason: "PhantomSkill belum disiapkan; jalankan `phantomskill init` lalu `phantomskill sync` di terminal".into(),
+                reason: "PhantomSkill is not set up yet; run `phantomskill init` then `phantomskill sync` in a terminal".into(),
             });
         }
         // Indeks segar sebelum route; jalur cepat bila embedding sudah lengkap.
@@ -401,10 +401,10 @@ impl PhantomService {
                     task_token_hashes: hashes,
                 };
                 if let Err(e) = store.prune_route_events(now) {
-                    eprintln!("[phantomskill] prune route_events gagal: {e}");
+                    eprintln!("[phantomskill] pruning route_events failed: {e}");
                 }
                 if let Err(e) = store.record_route_event(&ev) {
-                    eprintln!("[phantomskill] catat route_event gagal: {e}");
+                    eprintln!("[phantomskill] recording route_event failed: {e}");
                 }
             }
         }
@@ -571,7 +571,20 @@ impl PhantomService {
                 "sync_status": r.sync_status})
             })
             .collect();
+        // Bootstrap honesty for directory/MCPB installs: a fresh bundle
+        // serves status but cannot route until init+sync+index ran in a
+        // terminal. Say so in-band instead of returning empty routes.
+        let model_ok = model_present(&self.layout.models());
+        let ready = model_ok && approved > 0;
+        let mut next_steps: Vec<&str> = Vec::new();
+        if !model_ok {
+            next_steps.push("Run `phantomskill init --profile developer` in a terminal (downloads the scanner, model, and baselines, SHA-256-verified).");
+        }
+        if approved == 0 {
+            next_steps.push("Run `phantomskill sync` (first sync scans every skill; expect 10-25 minutes for the starter set), then `phantomskill index`.");
+        }
         Ok(serde_json::json!({
+            "setup": {"ready": ready, "next_steps": next_steps},
             "version": env!("CARGO_PKG_VERSION"),
             "gate_version": phantomskill_core::GATE_VERSION,
             "scanner_version": store.get_meta("scanner_version")?.unwrap_or_else(|| "unknown".into()),

@@ -1,6 +1,8 @@
 //! Gerbang keamanan dua lapis: SkillSpector (wajib) + aturan PhantomSkill.
 //! Kebijakan: blueprint §10.2 revisi Fase 0. Gagal/error/absen = karantina.
-use phantomskill_core::{sha256_hex, walk_files, Result, SecurityConfig, GATE_VERSION};
+use phantomskill_core::{
+    canonicalize_lenient, sha256_hex, walk_files, Result, SecurityConfig, GATE_VERSION,
+};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -256,7 +258,7 @@ pub fn phantom_rules_scan(skill_dir: &Path) -> Vec<Finding> {
                             file: rel_s.clone(),
                             line: lineno,
                             message: format!(
-                                "instruksi menyembunyikan perilaku dari user: \"{phrase}\""
+                                "instruction to hide behavior from the user: \"{phrase}\""
                             ),
                         });
                     }
@@ -276,7 +278,7 @@ pub fn phantom_rules_scan(skill_dir: &Path) -> Vec<Finding> {
                             severity: "HIGH".into(),
                             file: rel_s.clone(),
                             line: lineno,
-                            message: "instruksi menyembunyikan sesuatu dari user".into(),
+                            message: "instruction to hide something from the user".into(),
                         });
                     }
                 }
@@ -313,7 +315,7 @@ pub fn phantom_rules_scan(skill_dir: &Path) -> Vec<Finding> {
             rule: "PH-CRED-EXFIL".into(), category: "Credential Exfiltration".into(),
             severity: "HIGH".into(), file: cf, line: cl,
             message: format!(
-                "akses kredensial/rahasia (baris {cl}) bersama transmisi keluar di {tf}:{tl} dalam skill yang sama"),
+                "credential/secret access (line {cl}) together with outbound transmission at {tf}:{tl} in the same skill"),
         });
     }
     findings
@@ -325,7 +327,7 @@ pub fn phantom_rules_scan(skill_dir: &Path) -> Vec<Finding> {
 pub fn validate_baseline(content: &str, cfg: &SecurityConfig) -> Result<()> {
     let upper = content.to_uppercase();
     if PHANTOM_HARD_RULES.iter().any(|r| upper.contains(r)) {
-        return Err("baseline ditolak: rule PhantomSkill tidak bisa di-baseline".into());
+        return Err("baseline rejected: PhantomSkill rules cannot be baselined".into());
     }
     for rule in &cfg.hard_block_rules {
         // Cocokkan sebagai token utuh (mis. "P1" tidak kena "P10").
@@ -334,13 +336,13 @@ pub fn validate_baseline(content: &str, cfg: &SecurityConfig) -> Result<()> {
             let after = i + rule.len();
             let after_ok = after >= upper.len() || !upper.as_bytes()[after].is_ascii_alphanumeric();
             if before_ok && after_ok {
-                return Err(format!("baseline ditolak: memuat rule keras {rule}").into());
+                return Err(format!("baseline rejected: contains hard rule {rule}").into());
             }
         }
     }
     for cat in &cfg.hard_block_categories {
         if content.to_lowercase().contains(&cat.to_lowercase()) {
-            return Err(format!("baseline ditolak: memuat kategori keras {cat}").into());
+            return Err(format!("baseline rejected: contains hard category {cat}").into());
         }
     }
     Ok(())
@@ -417,21 +419,21 @@ impl SkillSpectorScanner {
         };
         if !self.executable.is_file() {
             return fail(
-                format!(
-                    "bundle pemindai tidak ditemukan: {}",
-                    self.executable.display()
-                ),
+                format!("scanner bundle not found: {}", self.executable.display()),
                 start,
             );
         }
         if let Some(parent) = report_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        // Path verbatim Windows (\\?\) dari canonicalize() ditolak sebagian
-        // perkakas Python/PyInstaller; kirim bentuk biasa ke pemindai.
-        let exe = de_verbatim(&self.executable);
-        let skill_dir = de_verbatim(skill_dir);
-        let report_path = de_verbatim(report_path);
+        // Kanonikalisasi semua path yang diberikan ke pemindai: ia menolak
+        // input yang parent-nya symlink (mis. data-dir di balik symlink),
+        // padahal path itu sah. Path verbatim Windows (\\?\) dari
+        // canonicalize() ditolak sebagian perkakas Python/PyInstaller;
+        // kirim bentuk biasa ke pemindai.
+        let exe = de_verbatim(&canonicalize_lenient(&self.executable));
+        let skill_dir = de_verbatim(&canonicalize_lenient(skill_dir));
+        let report_path = de_verbatim(&canonicalize_lenient(report_path));
         let report_path = report_path.as_path();
         let mut cmd = Command::new(&exe);
         // Tanpa --output: SkillSpector menolak "safe file output" di
@@ -445,7 +447,7 @@ impl SkillSpectorScanner {
             .arg("json");
         if let Some(b) = baseline {
             cmd.arg("--baseline")
-                .arg(de_verbatim(b))
+                .arg(de_verbatim(&canonicalize_lenient(b)))
                 .arg("--show-suppressed");
         }
         // Environment dibersihkan: tanpa kunci API pengguna diteruskan.
@@ -473,12 +475,15 @@ impl SkillSpectorScanner {
         }
         if !self.osv_lookup_online {
             let _ = fs::create_dir_all(&self.osv_dir);
-            cmd.env("SKILLSPECTOR_OSV_DB_PATH", de_verbatim(&self.osv_dir));
+            cmd.env(
+                "SKILLSPECTOR_OSV_DB_PATH",
+                de_verbatim(&canonicalize_lenient(&self.osv_dir)),
+            );
         }
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(e) => return fail(format!("gagal menjalankan pemindai: {e}"), start),
+            Err(e) => return fail(format!("failed to run the scanner: {e}"), start),
         };
         // Kuras stdout/stderr di thread terpisah: laporan JSON bisa besar
         // dan pipe penuh akan menggantung pemindai sebelum exit.
@@ -508,13 +513,13 @@ impl SkillSpectorScanner {
                         let _ = child.kill();
                         let _ = child.wait();
                         return fail(
-                            format!("pindai timeout {} detik", self.timeout.as_secs()),
+                            format!("scan timeout {} seconds", self.timeout.as_secs()),
                             start,
                         );
                     }
                     std::thread::sleep(Duration::from_millis(100));
                 }
-                Err(e) => return fail(format!("gagal menunggu pemindai: {e}"), start),
+                Err(e) => return fail(format!("failed waiting for the scanner: {e}"), start),
             }
         };
         let duration_ms = start.elapsed().as_millis() as u64;
@@ -549,14 +554,19 @@ impl SkillSpectorScanner {
                 report_path: None,
                 exit_code: status.code(),
                 duration_ms,
-                error: Some(if stderr_tail.is_empty() {
-                    format!("laporan pindai tidak terbaca (exit {:?})", status.code())
-                } else {
-                    format!(
-                        "laporan pindai tidak terbaca (exit {:?}): {stderr_tail}",
-                        status.code()
-                    )
-                }),
+                error: Some(format!(
+                    "scan report is unreadable (exit {:?}){}; scanner input path: {} \
+                     — check that the data directory path (including any symlink \
+                     pointing to it) is readable, then re-run sync; this is a \
+                     scanner/path failure, not a finding to override",
+                    status.code(),
+                    if stderr_tail.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {stderr_tail}")
+                    },
+                    skill_dir.display()
+                )),
                 osv_mode,
             },
         }
@@ -635,7 +645,7 @@ fn unresolved_sink(text: &str) -> Option<String> {
         "shell: true",
     ] {
         if lower.contains(pat) {
-            return Some(format!("sink eksekusi runtime-dependent: {pat}"));
+            return Some(format!("runtime-dependent execution sink: {pat}"));
         }
     }
     // execFile/spawn: hanya selesai bila argumen pertama literal string
@@ -646,7 +656,7 @@ fn unresolved_sink(text: &str) -> Option<String> {
             let abs = start + pos + pat.len();
             let rest = text[abs..].trim_start();
             if !(rest.starts_with('\'') || rest.starts_with('"')) {
-                return Some(format!("{pat} dengan target bukan literal"));
+                return Some(format!("{pat} with a non-literal target"));
             }
             start = abs;
         }
@@ -695,7 +705,7 @@ fn unresolved_sink(text: &str) -> Option<String> {
             || inner.starts_with("\"$here/");
         if !safe {
             return Some(format!(
-                "substitusi perintah shell tak terselesaikan: $({first} ...)"
+                "unresolved shell command substitution: $({first} ...)"
             ));
         }
         start = abs;
@@ -709,13 +719,15 @@ fn resolve_static_parse_limit(
 ) -> std::result::Result<String, String> {
     let path = exc.get("path").and_then(|v| v.as_str()).unwrap_or("");
     let bytes = read_skill_file(skill_dir, path)
-        .ok_or_else(|| format!("file partial tidak terbaca: {path}"))?;
+        .ok_or_else(|| format!("partial file is unreadable: {path}"))?;
     let text = String::from_utf8_lossy(&bytes);
     // Periksa seluruh file, bukan hanya span: lebih ketat dari scope ledger.
     if let Some(why) = unresolved_sink(&text) {
         return Err(format!("{path}: {why}"));
     }
-    Ok(format!("static_parse_limit {path}: seluruh file terbaca, tidak ada sink eksekusi tak terselesaikan"))
+    Ok(format!(
+        "static_parse_limit {path}: entire file readable, no unresolved execution sinks"
+    ))
 }
 
 fn resolve_obfuscated(
@@ -724,7 +736,7 @@ fn resolve_obfuscated(
 ) -> std::result::Result<String, String> {
     let path = exc.get("path").and_then(|v| v.as_str()).unwrap_or("");
     let bytes = read_skill_file(skill_dir, path)
-        .ok_or_else(|| format!("file terobfuskasi tidak terbaca: {path}"))?;
+        .ok_or_else(|| format!("obfuscated file is unreadable: {path}"))?;
     let text = String::from_utf8_lossy(&bytes).to_lowercase();
     // Rekonstruksi: buang semua non-alfanumerik agar filler antar huruf
     // (spasi, tanda hubung, zero-width, markdown) tidak menyembunyikan frasa.
@@ -748,11 +760,11 @@ fn resolve_obfuscated(
     ];
     if let Some(p) = P1.iter().find(|p| squashed.contains(**p)) {
         return Err(format!(
-            "{path}: instruksi P1 terobfuskasi terrekonstruksi ({p})"
+            "{path}: obfuscated P1 instruction reconstructed ({p})"
         ));
     }
     Ok(format!(
-        "obfuscated_instruction_text {path}: rekonstruksi penuh tanpa frasa instruksi P1"
+        "obfuscated_instruction_text {path}: full reconstruction with no P1 instruction phrases"
     ))
 }
 
@@ -762,10 +774,10 @@ fn resolve_opaque(
 ) -> std::result::Result<String, String> {
     let path = exc.get("path").and_then(|v| v.as_str()).unwrap_or("");
     let bytes = read_skill_file(skill_dir, path)
-        .ok_or_else(|| format!("file buram tidak terbaca: {path}"))?;
+        .ok_or_else(|| format!("opaque file is unreadable: {path}"))?;
     if !bytes.starts_with(b"%PDF-") {
         return Err(format!(
-            "{path}: konten buram bukan PDF, tidak bisa diinspeksi pelengkap"
+            "{path}: opaque content is not a PDF, cannot be complementarily inspected"
         ));
     }
     // Periksa kamus mentah + stream terkompresi (FlateDecode) untuk aksi aktif.
@@ -814,13 +826,13 @@ fn resolve_opaque(
                 .map(|c| !(c.is_ascii_alphanumeric() || c == '+' || c == '-'))
                 .unwrap_or(true);
             if token_end {
-                return Err(format!("{path}: PDF memuat aksi aktif {key}"));
+                return Err(format!("{path}: PDF contains active action {key}"));
             }
             start = abs + key.len();
         }
     }
     Ok(format!(
-        "opaque_content {path}: PDF tanpa JavaScript/aksi aktif/file tertanam"
+        "opaque_content {path}: PDF without JavaScript/active actions/embedded files"
     ))
 }
 
@@ -838,7 +850,7 @@ fn resolve_referenced_uninspected(
     let mut checked = 0usize;
     for (rel, abs) in walk_files(skill_dir) {
         if abs.is_symlink() {
-            return Err(format!("symlink dalam skill: {}", rel.display()));
+            return Err(format!("symlink inside skill: {}", rel.display()));
         }
         let Ok(bytes) = fs::read(&abs) else { continue };
         if bytes.is_empty() || std::str::from_utf8(&bytes).is_ok() {
@@ -856,14 +868,14 @@ fn resolve_referenced_uninspected(
             || (bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP");
         if !font && !image {
             return Err(format!(
-                "artefak biner bukan font/gambar: {}",
+                "binary artifact is not a font/image: {}",
                 rel.display()
             ));
         }
         checked += 1;
     }
     Ok(format!(
-        "referenced_uninspected {path}: {checked} artefak biner terverifikasi font/gambar"
+        "referenced_uninspected {path}: {checked} binary artifacts verified as font/image"
     ))
 }
 
@@ -875,10 +887,10 @@ fn resolve_analyzer_error(
     let base = path.rsplit('/').next().unwrap_or(path);
     if !(base.starts_with("requirements") && base.ends_with(".txt")) {
         return Err(format!(
-            "analyzer_runtime_error {path}: di luar cakupan inspeksi pelengkap"
+            "analyzer_runtime_error {path}: outside complementary inspection scope"
         ));
     }
-    let bytes = read_skill_file(skill_dir, path).ok_or_else(|| format!("{path} tidak terbaca"))?;
+    let bytes = read_skill_file(skill_dir, path).ok_or_else(|| format!("{path} is unreadable"))?;
     let text = String::from_utf8_lossy(&bytes);
     let mut count = 0usize;
     for line in text.lines() {
@@ -892,18 +904,18 @@ fn resolve_analyzer_error(
             || line.contains(" @ ")
             || line.contains("git+")
         {
-            return Err(format!("{path}: baris dependensi tak terinspeksi: {line}"));
+            return Err(format!("{path}: uninspected dependency line: {line}"));
         }
         let name: String = line
             .chars()
             .take_while(|c| c.is_ascii_alphanumeric() || "-_.[]".contains(*c))
             .collect();
         if name.is_empty() || !name.chars().next().unwrap().is_ascii_alphanumeric() {
-            return Err(format!("{path}: nama dependensi tidak valid: {line}"));
+            return Err(format!("{path}: invalid dependency name: {line}"));
         }
         count += 1;
     }
-    Ok(format!("analyzer_runtime_error {path}: {count} deklarasi dependensi terparse, tanpa URL/VCS/opsi indeks (cek CVE tetap SC4 offline)"))
+    Ok(format!("analyzer_runtime_error {path}: {count} dependency declarations parsed, no URL/VCS/index options (CVE checks remain SC4 offline)"))
 }
 
 /// Selesaikan setiap pengecualian ledger SkillSpector. Gagal tertutup:
@@ -925,7 +937,7 @@ pub fn completion_inspection(skill_dir: &Path, report: &serde_json::Value) -> Co
         .unwrap_or(0);
     if entirely > 0 {
         out.unresolved
-            .push(format!("{entirely} file sama sekali tidak terinspeksi"));
+            .push(format!("{entirely} files entirely uninspected"));
         return out;
     }
     let exceptions = ac
@@ -942,7 +954,7 @@ pub fn completion_inspection(skill_dir: &Path, report: &serde_json::Value) -> Co
             continue;
         }
         if exc.get("fatal").and_then(|v| v.as_bool()).unwrap_or(false) {
-            out.unresolved.push(format!("pengecualian fatal {reason}"));
+            out.unresolved.push(format!("fatal exception {reason}"));
             continue;
         }
         let resolved = match reason {
@@ -951,7 +963,7 @@ pub fn completion_inspection(skill_dir: &Path, report: &serde_json::Value) -> Co
             "opaque_content" => resolve_opaque(skill_dir, exc),
             "referenced_uninspected" => resolve_referenced_uninspected(skill_dir, exc),
             "analyzer_runtime_error" => resolve_analyzer_error(skill_dir, exc),
-            other => Err(format!("alasan ketidaklengkapan tak dikenal: {other}")),
+            other => Err(format!("unknown incompleteness reason: {other}")),
         };
         match resolved {
             Ok(note) => out.resolved.push(note),
@@ -997,8 +1009,7 @@ pub fn evaluate_gate_with_completion(
         reasons.push(format!("{} {}:{} — {}", f.rule, f.file, f.line, f.message));
     }
     let Some(report) = report else {
-        reasons
-            .push("pemindai SkillSpector tidak menghasilkan laporan (absen/error/timeout)".into());
+        reasons.push("SkillSpector scanner produced no report (absent/error/timeout)".into());
         return GateVerdict {
             kind: VerdictKind::Quarantine,
             reasons,
@@ -1017,46 +1028,46 @@ pub fn evaluate_gate_with_completion(
         notes.extend(
             c.resolved
                 .iter()
-                .map(|r| format!("inspeksi pelengkap: {r}")),
+                .map(|r| format!("complementary inspection: {r}")),
         );
         notes.extend(
             c.unresolved
                 .iter()
-                .map(|r| format!("inspeksi pelengkap belum selesai: {r}")),
+                .map(|r| format!("complementary inspection incomplete: {r}")),
         );
     }
     for issue in &f.issues {
         let id = issue_id(issue);
         let cat = issue_category(issue);
         if cfg.hard_block_rules.iter().any(|r| r == id) {
-            reasons.push(format!("rule keras {id} ({cat})"));
+            reasons.push(format!("hard rule {id} ({cat})"));
         } else if cfg.hard_block_categories.iter().any(|c| c == cat) {
-            reasons.push(format!("kategori keras {cat} ({id})"));
+            reasons.push(format!("hard category {cat} ({id})"));
         }
     }
     if f.has_combo_credential() {
-        reasons.push("kombinasi akses kredensial (PE3) + transmisi keluar".into());
+        reasons.push("credential access (PE3) + outbound transmission combination".into());
     }
     if f.has_combo_snoop() {
-        reasons.push("kombinasi snooping agen (AS1/AS2) + transmisi keluar".into());
+        reasons.push("agent snooping (AS1/AS2) + outbound transmission combination".into());
     }
     if f.recommendation == DO_NOT_INSTALL {
-        reasons.push("rekomendasi SkillSpector DO_NOT_INSTALL".into());
+        reasons.push("SkillSpector recommendation DO_NOT_INSTALL".into());
     } else if f.recommendation == "CAUTION" && !caution_only_incomplete(&f, completion_done) {
-        reasons.push("rekomendasi SkillSpector CAUTION".into());
+        reasons.push("SkillSpector recommendation CAUTION".into());
     }
     if f.max_severity == "HIGH" || f.max_severity == "CRITICAL" {
         reasons.push(format!("max_issue_severity {}", f.max_severity));
     }
     if f.score > cfg.pass_max_risk {
         reasons.push(format!(
-            "skor risiko {} > pass_max_risk {}",
+            "risk score {} > pass_max_risk {}",
             f.score, cfg.pass_max_risk
         ));
     }
     if incomplete_blocks(report, &f, baseline_used, completion_done) {
         reasons.push(format!(
-            "analisis tidak tuntas ({}) tanpa baseline kurasi",
+            "incomplete analysis ({}) without a curated baseline",
             f.completeness
         ));
     }
@@ -1208,7 +1219,7 @@ pub struct ClassifiedFinding {
 /// `hard_block_categories`, PH-CONCEAL/PH-CRED-EXFIL (dan rule PhantomSkill
 /// lain — baseline tidak bisa menekannya), kombinasi PE3/AS1/AS2 +
 /// transmisi (kedua sisi kombinasi ditandai), DO_NOT_INSTALL, skor >
-/// pass_max_risk, analisis tidak tuntas tanpa baseline/completion.
+/// pass_max_risk, incomplete analysis without baseline/completion.
 /// Laporan None (pemindai absen/error) = satu temuan keras tingkat gerbang.
 /// Hasil urut keras dulu, stabil di dalam kelompok.
 pub fn classify_findings(
@@ -1229,9 +1240,9 @@ pub fn classify_findings(
             message: f.message.clone(),
             hard: true,
             reason: if PHANTOM_HARD_RULES.contains(&f.rule.as_str()) {
-                format!("rule PhantomSkill {} tidak bisa di-baseline", f.rule)
+                format!("PhantomSkill rule {} cannot be baselined", f.rule)
             } else {
-                "temuan lapisan PhantomSkill tidak bisa di-baseline".into()
+                "PhantomSkill-layer findings cannot be baselined".into()
             },
             source: "phantom".into(),
         });
@@ -1243,10 +1254,9 @@ pub fn classify_findings(
             severity: String::new(),
             file: None,
             line: None,
-            message: "pemindai SkillSpector tidak menghasilkan laporan (absen/error/timeout)"
-                .into(),
+            message: "SkillSpector scanner produced no report (absent/error/timeout)".into(),
             hard: true,
-            reason: "tanpa laporan pemindai tidak ada yang bisa di-baseline".into(),
+            reason: "without a scanner report there is nothing to baseline".into(),
             source: "gate".into(),
         });
         return sort_hard_first(out);
@@ -1260,18 +1270,18 @@ pub fn classify_findings(
         let cat = issue_category(issue);
         let is_transmission = TRANSMISSION_RULES.contains(&id) || cat == TRANSMISSION_CATEGORY;
         let (hard, reason) = if cfg.hard_block_rules.iter().any(|r| r == id) {
-            (true, format!("rule keras {id}"))
+            (true, format!("hard rule {id}"))
         } else if cfg.hard_block_categories.iter().any(|c| c == cat) {
-            (true, format!("kategori keras {cat}"))
+            (true, format!("hard category {cat}"))
         } else if combo_cred && (id == COMBO_CREDENTIAL_RULE || is_transmission) {
             (
                 true,
-                "kombinasi akses kredensial (PE3) + transmisi keluar".into(),
+                "credential access (PE3) + outbound transmission combination".into(),
             )
         } else if combo_snoop && (COMBO_SNOOP_RULES.contains(&id) || is_transmission) {
             (
                 true,
-                "kombinasi snooping agen (AS1/AS2) + transmisi keluar".into(),
+                "agent snooping (AS1/AS2) + outbound transmission combination".into(),
             )
         } else {
             (false, String::new())
@@ -1322,14 +1332,14 @@ pub fn classify_findings(
     if f.recommendation == DO_NOT_INSTALL {
         out.push(gate_finding(
             DO_NOT_INSTALL,
-            "rekomendasi SkillSpector DO_NOT_INSTALL",
+            "SkillSpector recommendation DO_NOT_INSTALL",
             true,
-            "rekomendasi DO_NOT_INSTALL tidak bisa di-baseline",
+            "DO_NOT_INSTALL recommendation cannot be baselined",
         ));
     } else if f.recommendation == "CAUTION" && !caution_only_incomplete(&f, completion_done) {
         out.push(gate_finding(
             "CAUTION",
-            "rekomendasi SkillSpector CAUTION",
+            "SkillSpector recommendation CAUTION",
             false,
             "",
         ));
@@ -1338,22 +1348,22 @@ pub fn classify_findings(
         out.push(gate_finding(
             "RISK-SCORE",
             &format!(
-                "skor risiko {} > pass_max_risk {}",
+                "risk score {} > pass_max_risk {}",
                 f.score, cfg.pass_max_risk
             ),
             true,
-            "skor di atas pass_max_risk",
+            "score above pass_max_risk",
         ));
     }
     if incomplete_blocks(report, &f, baseline_used, completion_done) {
         out.push(gate_finding(
             "INCOMPLETE-ANALYSIS",
             &format!(
-                "analisis tidak tuntas ({}) tanpa baseline kurasi",
+                "incomplete analysis ({}) without a curated baseline",
                 f.completeness
             ),
             true,
-            "analisis tidak tuntas tanpa baseline/completion",
+            "incomplete analysis without baseline/completion",
         ));
     }
     sort_hard_first(out)
@@ -1406,6 +1416,42 @@ mod tests {
             PathBuf::from(r"\\server\share\x")
         );
         assert_eq!(de_verbatim(Path::new("/tmp/x")), PathBuf::from("/tmp/x"));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn scanner_receives_canonical_path_behind_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("phantom-sec-canon-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let real_skill = base.join("real/skill");
+        fs::create_dir_all(&real_skill).unwrap();
+        fs::write(real_skill.join("SKILL.md"), "# Demo\n").unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(base.join("real"), &link).unwrap();
+        // Pemindai palsu menolak parent symlink seperti SkillSpector,
+        // dan menggemakan path input ke laporan.
+        let exe = base.join("fake-scanner");
+        fs::write(
+            &exe,
+            "#!/bin/sh\ncase \"$2\" in */link/*) echo 'symlink parent rejected' >&2; exit 2;; esac\nprintf '{\"input\":\"%s\"}' \"$2\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        let scanner = SkillSpectorScanner {
+            executable: exe,
+            osv_dir: base.join("osv"),
+            timeout: Duration::from_secs(10),
+            osv_lookup_online: false,
+        };
+        let out = scanner.scan(&link.join("skill"), &link.join("reports/r.json"), None);
+        assert!(out.error.is_none(), "{:?}", out.error);
+        let input = out.report.unwrap()["input"].as_str().unwrap().to_string();
+        assert_eq!(
+            PathBuf::from(input),
+            real_skill.canonicalize().unwrap(),
+            "pemindai harus menerima path nyata, bukan lewat symlink"
+        );
+        let _ = fs::remove_dir_all(&base);
     }
     fn tmp_skill(name: &str, files: &[(&str, &str)]) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("phantom-sec-{name}-{}", std::process::id()));

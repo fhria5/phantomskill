@@ -77,7 +77,26 @@ fn parse_frontmatter(text: &str) -> (BTreeMap<String, String>, &str) {
         .trim_start_matches(['\n', '-'])
         .trim_start_matches('\n');
     let mut current_key: Option<String> = None;
+    // Block scalar YAML (`description: >`, `|-`, `>+`, ...): baris
+    // terindentasi berikutnya adalah isi nilainya, bukan kunci baru.
+    // Tanpa ini deskripsi tampil mentah ">" / "|-" di `list`.
+    let mut block: Option<(String, bool)> = None; // (key, folded)
     for line in fm.lines() {
+        let indented = line.starts_with(' ') || line.starts_with('\t');
+        if let Some((key, folded)) = &block {
+            if indented || line.trim().is_empty() {
+                let part = line.trim();
+                if !part.is_empty() {
+                    let entry = map.entry(key.clone()).or_default();
+                    if !entry.is_empty() {
+                        entry.push(if *folded { ' ' } else { '\n' });
+                    }
+                    entry.push_str(part);
+                }
+                continue;
+            }
+            block = None;
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
@@ -94,12 +113,39 @@ fn parse_frontmatter(text: &str) -> (BTreeMap<String, String>, &str) {
         }
         if let Some((k, v)) = trimmed.split_once(':') {
             let key = k.trim().to_lowercase();
-            let val = v.trim().trim_matches(['"', '\'']).to_string();
+            let raw = v.trim();
+            if is_block_scalar_header(raw) {
+                current_key = Some(key.clone());
+                map.insert(key.clone(), String::new());
+                block = Some((key, raw.starts_with('>')));
+                continue;
+            }
+            let val = raw.trim_matches(['"', '\'']).to_string();
             current_key = Some(key.clone());
             map.insert(key, val);
+        } else if indented {
+            // Kelanjutan nilai polos multi-baris.
+            if let Some(k) = &current_key {
+                let entry = map.entry(k.clone()).or_default();
+                if !entry.is_empty() {
+                    entry.push(' ');
+                }
+                entry.push_str(trimmed);
+            }
         }
     }
     (map, body)
+}
+
+/// Header block scalar YAML: `>`, `|`, dengan chomping/indent opsional
+/// (`>-`, `|+`, `>2`, `|-3`, ...).
+fn is_block_scalar_header(v: &str) -> bool {
+    let mut chars = v.chars();
+    match chars.next() {
+        Some('>') | Some('|') => {}
+        _ => return false,
+    }
+    chars.all(|c| matches!(c, '+' | '-') || c.is_ascii_digit())
 }
 
 fn split_list(v: &str) -> Vec<String> {
@@ -382,6 +428,26 @@ mod tests {
         assert_eq!(meta.tags, vec!["ui", "web"]);
         assert!(!meta.metadata_incomplete);
         fs::remove_dir_all(&base).ok();
+    }
+    #[test]
+    fn description_block_scalar_diurai() {
+        for (header, want) in [
+            (">", "Baris pertama deskripsi dan kelanjutannya."),
+            (">-", "Baris pertama deskripsi dan kelanjutannya."),
+            ("|-", "Baris pertama deskripsi\n dan kelanjutannya."),
+            ("|", "Baris pertama deskripsi\n dan kelanjutannya."),
+        ] {
+            let content = format!(
+                "---\nname: demo\ndescription: {header}\n  Baris pertama deskripsi\n  dan kelanjutannya.\ntags: [ui]\n---\n# Demo\nIsi.\n"
+            );
+            // Literal mempertahankan newline; folded menggabung spasi.
+            let want = want.replace("\n ", "\n");
+            let (base, skill) = tmp_skill(&content);
+            let meta = parse_skill(&base, &skill).unwrap();
+            assert_eq!(meta.description, want, "header {header}");
+            assert_eq!(meta.tags, vec!["ui"], "kunci sesudah block scalar");
+            fs::remove_dir_all(&base).ok();
+        }
     }
     #[test]
     fn capabilities_skip_generic_headings() {

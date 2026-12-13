@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "phantomskill": {
+      "args": [
+        "mcp",
+        "serve"
+      ],
+      "command": "phantomskill"
+    }
+  }
+}

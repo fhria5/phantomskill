@@ -72,7 +72,7 @@ pub fn manifest_url_for_tag(tag: &str) -> Result<String> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
     {
-        return Err(format!("--release-tag tidak valid: {tag:?} (contoh: v0.2.0)").into());
+        return Err(format!("--release-tag is invalid: {tag:?} (example: v0.2.1)").into());
     }
     Ok(format!(
         "https://github.com/fhria5/phantomskill/releases/download/{tag}/manifest.json"
@@ -86,18 +86,17 @@ fn fetch_release_package(ctx: &Ctx, tag: &str) -> Result<Package> {
     let url = manifest_url_for_tag(tag)?;
     let bytes = download::fetch_bytes(&url, 1024 * 1024).map_err(|e| {
         format!(
-            "ambil manifest rilis {tag} gagal: {e}. Tanpa jaringan pakai \
-             --from-dir <folder paket baselines>"
+            "fetching release manifest {tag} failed: {e}. Without network, use \
+             --from-dir <baselines package folder>"
         )
     })?;
-    let text = String::from_utf8(bytes).map_err(|_| "manifest rilis bukan UTF-8; berhenti")?;
+    let text = String::from_utf8(bytes).map_err(|_| "release manifest is not UTF-8; stopping")?;
     let manifest = DistManifest::parse(&text)?;
     if let Some(got) = &manifest.release_tag {
         if got != tag {
-            return Err(format!(
-                "manifest release_tag {got} tidak cocok dengan tag {tag}; berhenti"
-            )
-            .into());
+            return Err(
+                format!("manifest release_tag {got} does not match tag {tag}; stopping").into(),
+            );
         }
     }
     let entry = manifest.require("baselines", "any")?.clone();
@@ -246,7 +245,7 @@ pub fn run_baseline_sync(ctx: &Ctx, opts: &BaselineSyncOpts, json: bool) -> Resu
         Some(dir) => {
             if !dir.join("manifest.toml").is_file() {
                 return Err(format!(
-                    "--from-dir {} tidak berisi manifest.toml paket baselines",
+                    "--from-dir {} does not contain a baselines package manifest.toml",
                     dir.display()
                 )
                 .into());
@@ -264,11 +263,13 @@ pub fn run_baseline_sync(ctx: &Ctx, opts: &BaselineSyncOpts, json: bool) -> Resu
         }
     };
     let manifest_text = std::fs::read_to_string(package.dir.join("manifest.toml"))
-        .map_err(|e| format!("baca manifest.toml paket baselines gagal: {e}"))?;
+        .map_err(|e| format!("reading baselines package manifest.toml failed: {e}"))?;
     let manifest: BaselinesManifest = toml::from_str(&manifest_text)
-        .map_err(|e| format!("manifest.toml paket baselines tidak valid: {e}"))?;
+        .map_err(|e| format!("baselines package manifest.toml is invalid: {e}"))?;
     if manifest.baselines.is_empty() {
-        return Err("manifest.toml paket baselines tanpa entri [[baselines]]; berhenti".into());
+        return Err(
+            "baselines package manifest.toml has no [[baselines]] entries; stopping".into(),
+        );
     }
     let package_version = if package.from_dir {
         manifest
@@ -296,7 +297,7 @@ pub fn run_baseline_sync(ctx: &Ctx, opts: &BaselineSyncOpts, json: bool) -> Resu
         };
         // Validasi field manifest per entri (invalid = tolak entri ini).
         if !valid_slug(&entry.repo) || !valid_slug(&entry.skill) {
-            reject(&mut summary, "repo/skill manifest tidak valid".into());
+            reject(&mut summary, "manifest repo/skill is invalid".into());
             continue;
         }
         if !seen.insert(skill_id.clone()) {
@@ -311,7 +312,7 @@ pub fn run_baseline_sync(ctx: &Ctx, opts: &BaselineSyncOpts, json: bool) -> Resu
         {
             reject(
                 &mut summary,
-                "field manifest tidak lengkap (commit/content_hash/entries/reviewed_at)".into(),
+                "manifest fields incomplete (commit/content_hash/entries/reviewed_at)".into(),
             );
             continue;
         }
@@ -330,7 +331,7 @@ pub fn run_baseline_sync(ctx: &Ctx, opts: &BaselineSyncOpts, json: bool) -> Resu
         }
         // 3) Baca + validasi file baseline paket.
         let Some(rel) = safe_rel(&entry.baseline) else {
-            reject(&mut summary, "path file baseline tidak aman".into());
+            reject(&mut summary, "baseline file path is unsafe".into());
             continue;
         };
         let file_path = package_root.join(&rel);
@@ -339,7 +340,7 @@ pub fn run_baseline_sync(ctx: &Ctx, opts: &BaselineSyncOpts, json: bool) -> Resu
             _ => {
                 reject(
                     &mut summary,
-                    "file baseline tidak ada / keluar folder paket".into(),
+                    "baseline file missing / escapes the package folder".into(),
                 );
                 continue;
             }
@@ -347,7 +348,7 @@ pub fn run_baseline_sync(ctx: &Ctx, opts: &BaselineSyncOpts, json: bool) -> Resu
         let content = match std::fs::read_to_string(&canonical) {
             Ok(c) => c,
             Err(e) => {
-                reject(&mut summary, format!("baca file baseline gagal: {e}"));
+                reject(&mut summary, format!("reading baseline file failed: {e}"));
                 continue;
             }
         };
@@ -372,10 +373,10 @@ pub fn run_baseline_sync(ctx: &Ctx, opts: &BaselineSyncOpts, json: bool) -> Resu
             "content_hash": skill.content_hash,
             "commit": skill.commit,
             "reason": format!(
-                "baseline kurasi resmi paket {package_version} (repo {} @ {}, ditinjau {})",
+                "official curated baseline from package {package_version} (repo {} @ {}, reviewed {})",
                 entry.repo, entry.commit, entry.reviewed_at
             ),
-            "reviewer": "paket baselines resmi",
+            "reviewer": "official baselines package",
             "reviewed_at": entry.reviewed_at,
             "installed_at": now_rfc3339(),
             "baseline_hash": baseline_hash(&content),
@@ -407,6 +408,36 @@ pub fn run_baseline_sync(ctx: &Ctx, opts: &BaselineSyncOpts, json: bool) -> Resu
         ctx.store.set_meta("baselines_package_sha256", sha)?;
     }
 
+    // Daftar terpasang dicetak SEBELUM progress rescan, supaya urutan
+    // output terbaca: apa yang dipasang, lalu pindai ulangnya.
+    if !json {
+        println!("Baselines package {package_version}:");
+        for id in &summary.installed {
+            println!("  installed: {id}");
+        }
+        for id in &summary.kept_local {
+            println!("  kept local (not overwritten): {id}");
+        }
+        for id in &summary.skipped_hash_mismatch {
+            println!("  skipped (not indexed / content_hash mismatch): {id}");
+        }
+        for r in &summary.rejected {
+            println!(
+                "  rejected: {} — {}",
+                r["skill_id"].as_str().unwrap_or(""),
+                r["reason"].as_str().unwrap_or("")
+            );
+        }
+        println!("Local overrides untouched.");
+        if !summary.installed.is_empty() && !opts.rescan {
+            println!(
+                "Re-scan needed to apply: {} — run \
+                 `phantomskill sync <repo>` or repeat with --rescan.",
+                summary.installed.join(", ")
+            );
+        }
+    }
+
     // Rescan hanya bila diminta; default cetak yang perlu pindai ulang.
     let mut rescan_results: Vec<serde_json::Value> = Vec::new();
     let mut rescan_errors: Vec<String> = Vec::new();
@@ -422,11 +453,20 @@ pub fn run_baseline_sync(ctx: &Ctx, opts: &BaselineSyncOpts, json: bool) -> Resu
                         json,
                     };
                     match sync_repo(ctx, repo, &sync_opts) {
-                        Ok(v) => rescan_results.push(v),
+                        Ok(v) => {
+                            if v["scanner_errors"].as_u64().unwrap_or(0) > 0 {
+                                rescan_errors.push(format!(
+                                    "sync {slug}: {} skill(s) could not be scanned \
+                                     (scanner/path failure)",
+                                    v["scanner_errors"]
+                                ));
+                            }
+                            rescan_results.push(v)
+                        }
                         Err(e) => rescan_errors.push(format!("sync {slug}: {e}")),
                     }
                 }
-                None => rescan_errors.push(format!("repo {slug} tidak terdaftar lokal")),
+                None => rescan_errors.push(format!("repo {slug} is not registered locally")),
             }
         }
     }
@@ -444,33 +484,24 @@ pub fn run_baseline_sync(ctx: &Ctx, opts: &BaselineSyncOpts, json: bool) -> Resu
             "overrides_touched": false,
         }));
     } else {
-        println!("Paket baselines {package_version}:");
-        for id in &summary.installed {
-            println!("  terpasang: {id}");
-        }
-        for id in &summary.kept_local {
-            println!("  dipertahankan lokal (tidak ditimpa): {id}");
-        }
-        for id in &summary.skipped_hash_mismatch {
-            println!("  dilewati (tidak terindeks / content_hash tidak cocok): {id}");
-        }
-        for r in &summary.rejected {
+        // Ringkasan rescan sekali saja, sesudah progress-nya.
+        for s in &rescan_results {
             println!(
-                "  ditolak: {} — {}",
-                r["skill_id"].as_str().unwrap_or(""),
-                r["reason"].as_str().unwrap_or("")
-            );
-        }
-        println!("Override lokal tidak disentuh.");
-        if !summary.installed.is_empty() && !opts.rescan {
-            println!(
-                "Perlu pindai ulang untuk menerapkan: {} — jalankan \
-                 `phantomskill sync <repo>` atau ulangi dengan --rescan.",
-                summary.installed.join(", ")
+                "{} @ {}: {} skills, {} approved, {} quarantined, {} scanned, {} cached, {}s, {} workers",
+                s["repo"].as_str().unwrap_or(""),
+                &s["commit"].as_str().unwrap_or("")
+                    [..12.min(s["commit"].as_str().unwrap_or("").len())],
+                s["skills"],
+                s["approved"],
+                s["quarantined"],
+                s["scanned"],
+                s["cached"],
+                s["duration_secs"],
+                s["workers"]
             );
         }
         for e in &rescan_errors {
-            eprintln!("Rescan gagal: {e}");
+            eprintln!("Rescan failed: {e}");
         }
     }
     Ok(if rescan_errors.is_empty() { 0 } else { 1 })

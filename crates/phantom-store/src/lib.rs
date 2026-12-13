@@ -270,7 +270,7 @@ impl Store {
             params![slug, url, ref_name, pin, source],
         )?;
         self.get_repo(slug)?
-            .ok_or_else(|| "repo tidak ditemukan sesudah upsert".into())
+            .ok_or_else(|| "repo not found after upsert".into())
     }
     fn row_repo(r: &rusqlite::Row) -> rusqlite::Result<Repo> {
         Ok(Repo {
@@ -562,7 +562,7 @@ impl Store {
 
     pub fn add_override(&self, skill_id: &str, content_hash: &str, reason: &str) -> Result<()> {
         if reason.trim().is_empty() {
-            return Err("alasan override wajib diisi".into());
+            return Err("override reason is required".into());
         }
         self.conn.execute(
             "INSERT INTO overrides(skill_id,content_hash,reason,created_at) VALUES(?1,?2,?3,?4)",
@@ -672,7 +672,7 @@ impl Store {
         source: &str,
     ) -> Result<()> {
         if source != "frontmatter" && source != "config" {
-            return Err(format!("source negative trigger tidak dikenal: {source}").into());
+            return Err(format!("unknown negative trigger source: {source}").into());
         }
         self.conn.execute(
             "DELETE FROM skill_negative_triggers WHERE skill_id=?1 AND source=?2",
@@ -867,6 +867,20 @@ impl Store {
             );
         }
         Ok(out)
+    }
+    /// Skill yang pindai terakhirnya tidak menghasilkan laporan pemindai
+    /// (error pemindai/path, bukan temuan): verdict bukan pass dan tidak
+    /// ada skor/rekomendasi. Doctor tidak boleh hijau pada keadaan ini.
+    pub fn scanner_error_skill_count(&self) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM scan_reports s WHERE s.id = \
+             (SELECT MAX(id) FROM scan_reports WHERE skill_id = s.skill_id) \
+             AND s.verdict != 'pass' AND s.risk_score IS NULL \
+             AND s.recommendation IS NULL \
+             AND s.verdict_reasons_json LIKE '%scan report is unreadable%'",
+            [],
+            |r| r.get(0),
+        )?)
     }
     pub fn embedding_count(&self) -> Result<i64> {
         Ok(self

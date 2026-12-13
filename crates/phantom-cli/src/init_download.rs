@@ -48,7 +48,7 @@ fn manifest_url(opts: &InitDownloadOpts) -> Result<String> {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
         {
-            return Err(format!("--release-tag tidak valid: {tag:?} (contoh: v0.2.0)").into());
+            return Err(format!("--release-tag is invalid: {tag:?} (example: v0.2.1)").into());
         }
         return Ok(format!(
             "https://github.com/fhria5/phantomskill/releases/download/{tag}/manifest.json"
@@ -87,13 +87,13 @@ pub fn confirm_download<R: BufRead, W: Write>(
     }
     if !stdin_is_tty {
         return Err(
-            "init perlu konfirmasi unduhan tetapi stdin bukan terminal; \
-             jalankan ulang dengan --yes untuk unduh non-interaktif, atau \
-             --offline --scanner-archive/--model-archive untuk jalur offline"
+            "init needs download confirmation but stdin is not a terminal; \
+             re-run with --yes for non-interactive download, or \
+             --offline --scanner-archive/--model-archive for the offline path"
                 .into(),
         );
     }
-    write!(out, "Unduh dan pasang paket di atas? [Y/n] ")?;
+    write!(out, "Download and install the packages above? [Y/n] ")?;
     out.flush()?;
     let mut line = String::new();
     input.read_line(&mut line)?;
@@ -101,7 +101,7 @@ pub fn confirm_download<R: BufRead, W: Write>(
         "" | "y" | "yes" | "ya" => Ok(true),
         "n" | "no" | "tidak" => Ok(false),
         other => Err(format!(
-            "jawaban konfirmasi tidak dikenal: {other:?} (jawab y atau n); tidak mengunduh"
+            "unrecognized confirmation answer: {other:?} (answer y or n); not downloading"
         )
         .into()),
     }
@@ -139,8 +139,8 @@ fn check_no_downgrade(
     if let Some(installed) = meta(ctx, version_key) {
         if is_downgrade(&installed, &entry.version) {
             return Err(format!(
-                "{} terpasang versi {installed} lebih baru dari manifest {}; \
-                 tidak diturunkan diam-diam — pakai --force bila memang mau",
+                "{} installed version {installed} is newer than manifest {}; \
+                 not downgrading silently — use --force if that is really intended",
                 entry.name, entry.version
             )
             .into());
@@ -154,20 +154,20 @@ pub fn run_init_download(ctx: &Ctx, opts: &InitDownloadOpts) -> Result<InitDownl
     let url = manifest_url(opts)?;
     let manifest_bytes = download::fetch_bytes(&url, MAX_MANIFEST_BYTES).map_err(|e| {
         format!(
-            "ambil manifest rilis gagal: {e}. Tanpa jaringan pakai jalur offline: \
+            "fetching the release manifest failed: {e}. Without network, use the offline path: \
              phantomskill init --offline --scanner-archive <file> --scanner-sha256 <hex> \
              --model-archive <file> --model-sha256 <hex>"
         )
     })?;
     let manifest_text =
-        String::from_utf8(manifest_bytes).map_err(|_| "manifest rilis bukan UTF-8; berhenti")?;
+        String::from_utf8(manifest_bytes).map_err(|_| "release manifest is not UTF-8; stopping")?;
     let manifest = DistManifest::parse(&manifest_text)?;
 
     // Rilis terpin harus cocok dengan manifest yang datang (bila keduanya ada).
     if let (Some(want), Some(got)) = (&opts.release_tag, &manifest.release_tag) {
         if want != got {
             return Err(format!(
-                "manifest release_tag {got} tidak cocok dengan --release-tag {want}; berhenti"
+                "manifest release_tag {got} does not match --release-tag {want}; stopping"
             )
             .into());
         }
@@ -179,8 +179,8 @@ pub fn run_init_download(ctx: &Ctx, opts: &InitDownloadOpts) -> Result<InitDownl
         ) {
             if compare_versions(&installed, tag) == Some(Ordering::Greater) {
                 return Err(format!(
-                    "rilis terpasang {installed} lebih baru dari manifest {tag}; \
-                     tidak diturunkan diam-diam — pakai --force bila memang mau"
+                    "installed release {installed} is newer than manifest {tag}; \
+                     not downgrading silently — use --force if that is really intended"
                 )
                 .into());
             }
@@ -219,12 +219,12 @@ pub fn run_init_download(ctx: &Ctx, opts: &InitDownloadOpts) -> Result<InitDownl
     let baselines_entry = match manifest.find("baselines", "any") {
         Some(e) => Some(e),
         None if manifest.schema.is_some() => {
-            return Err("manifest rilis tidak punya paket baselines (target any); berhenti".into())
+            return Err("release manifest has no baselines package (target any); stopping".into())
         }
         None => {
             eprintln!(
-                "Catatan: manifest rilis lama tanpa paket baselines; baseline kurasi \
-                 belum ikut terunduh pada rilis ini."
+                "Note: old release manifest without a baselines package; curated baselines \
+                 were not downloaded with this release yet."
             );
             None
         }
@@ -262,11 +262,11 @@ pub fn run_init_download(ctx: &Ctx, opts: &InitDownloadOpts) -> Result<InitDownl
     // Ringkasan artefak + ukuran sebelum konfirmasi (keputusan terkunci).
     let total: u64 = to_download.iter().map(|p| p.entry.size_bytes).sum();
     eprintln!(
-        "Rilis {} untuk target {target}:",
+        "Release {} for target {target}:",
         manifest
             .release_tag
             .as_deref()
-            .unwrap_or("(manifest tanpa release_tag)")
+            .unwrap_or("(manifest without release_tag)")
     );
     for p in &plan {
         eprintln!(
@@ -275,22 +275,27 @@ pub fn run_init_download(ctx: &Ctx, opts: &InitDownloadOpts) -> Result<InitDownl
             p.entry.version,
             p.entry.size_bytes,
             if p.skip {
-                "sudah terpasang, checksum cocok — dilewati"
+                "already installed, checksum matches — skipped"
             } else {
-                "akan diunduh"
+                "will download"
             }
         );
     }
     if to_download.is_empty() {
-        eprintln!("Semua paket sudah terpasang dan checksum cocok; tidak ada unduhan.");
+        eprintln!("All packages already installed and checksums match; nothing to download.");
         report.scanner_installed = !opts.scanner_manual;
         report.model_installed = !opts.model_manual;
         report.baselines_installed = baselines_entry.is_some();
         return Ok(report);
     }
     eprintln!(
-        "Total unduhan: {total} byte ({:.1} MB). SHA-256 diverifikasi sebelum ekstrak.",
+        "Total download: {total} bytes ({:.1} MB). SHA-256 is verified before extraction.",
         total as f64 / 1_000_000.0
+    );
+    eprintln!(
+        "Installed size: about 320 MB of data (scanner + model + baselines, \
+         extracted) plus the phantomskill binary — make sure that much disk \
+         space is free."
     );
 
     let stdin = std::io::stdin();
@@ -298,7 +303,7 @@ pub fn run_init_download(ctx: &Ctx, opts: &InitDownloadOpts) -> Result<InitDownl
     let mut stderr = std::io::stderr();
     let confirmed = confirm_download(opts.yes, stdin.is_terminal(), &mut input, &mut stderr)?;
     if !confirmed {
-        eprintln!("Dibatalkan: tidak ada paket yang diunduh atau dipasang.");
+        eprintln!("Cancelled: no packages were downloaded or installed.");
         report.cancelled = true;
         return Ok(report);
     }
@@ -317,13 +322,13 @@ pub fn run_init_download(ctx: &Ctx, opts: &InitDownloadOpts) -> Result<InitDownl
                 .unwrap_or(false);
         if cached_ok {
             eprintln!(
-                "{}: arsip terverifikasi sudah ada, dipakai ulang.",
+                "{}: verified archive already present, reusing it.",
                 p.entry.file
             );
         } else {
             let pkg_url = download::sibling_url(&url, &p.entry.file)?;
             eprintln!(
-                "Mengunduh {} ({} byte)...",
+                "Downloading {} ({} bytes)...",
                 p.entry.file, p.entry.size_bytes
             );
             download::download_verified(
@@ -347,7 +352,7 @@ pub fn run_init_download(ctx: &Ctx, opts: &InitDownloadOpts) -> Result<InitDownl
                     .iter()
                     .map(|n| dest.join(n))
                     .find(|p| p.is_file())
-                    .ok_or("paket pemindai tidak berisi executable skillspector")?;
+                    .ok_or("scanner package contains no skillspector executable")?;
                 ctx.store
                     .set_meta("scanner_path", &exe.canonicalize()?.to_string_lossy())?;
                 ctx.store.set_meta("scanner_sha256", &sha256_file(&exe)?)?;
@@ -379,7 +384,7 @@ pub fn run_init_download(ctx: &Ctx, opts: &InitDownloadOpts) -> Result<InitDownl
                     .set_meta("baselines_package_sha256", &entry.sha256)?;
                 report.baselines_installed = true;
             }
-            other => return Err(format!("paket tidak dikenal di rencana unduh: {other}").into()),
+            other => return Err(format!("unknown package in download plan: {other}").into()),
         }
     }
     // Komponen yang dilewati karena sudah cocok tetap terpasang.

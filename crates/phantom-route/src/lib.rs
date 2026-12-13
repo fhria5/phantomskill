@@ -642,7 +642,7 @@ fn layer_scores(task: &str, task_tokens: &BTreeSet<String>, c: &Candidate) -> La
             let ratio = hit.len() as f64 / ntoks.len() as f64;
             trigger = trigger.max(0.45 + 0.55 * ratio);
             matched.push(format!(
-                "nama skill cocok ({})",
+                "skill name match ({})",
                 hit.iter()
                     .map(|s| s.as_str())
                     .collect::<Vec<_>>()
@@ -761,7 +761,7 @@ fn profile_bonus(profile: Option<&ProjectProfile>, c: &Candidate) -> (f64, Optio
     } else {
         (
             (0.04 * hits.len() as f64).min(0.10),
-            Some(format!("profil proyek cocok ({})", hits.join(", "))),
+            Some(format!("project profile match ({})", hits.join(", "))),
         )
     }
 }
@@ -851,16 +851,16 @@ pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) 
             score = score.clamp(0.0, 1.0);
             let mut reasons = layers.matched.clone();
             for n in negative_matched.iter().take(3) {
-                reasons.push(format!("dikurangi: negative trigger '{n}'"));
+                reasons.push(format!("penalized: negative trigger '{n}'"));
             }
             if let Some(r) = bonus_reason {
                 reasons.push(r);
             }
             if reasons.is_empty() {
                 if emb.map(|e| e >= 0.4).unwrap_or(false) {
-                    reasons.push("kemiripan makna dengan deskripsi skill".into());
+                    reasons.push("semantic similarity with the skill description".into());
                 } else if layers.keyword > 0.1 {
-                    reasons.push("kata kunci tugas cocok dengan deskripsi".into());
+                    reasons.push("task keywords match the description".into());
                 }
             }
             (
@@ -871,7 +871,7 @@ pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) 
                     score,
                     confidence: String::new(),
                     reason: if reasons.is_empty() {
-                        "relevansi rendah".into()
+                        "low relevance".into()
                     } else {
                         reasons.join("; ")
                     },
@@ -928,9 +928,9 @@ pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) 
             }
             .into(),
             reason: if candidates.is_empty() {
-                "belum ada skill lolos pindai; jalankan phantomskill sync".into()
+                "no scan-approved skills yet; run phantomskill sync".into()
             } else {
-                "tidak ada skill lolos pindai yang cukup relevan; kerjakan tanpa skill atau cari dengan phantom_search".into()
+                "no scan-approved skill is relevant enough; work without a skill or search with phantom_search".into()
             },
         };
     }
@@ -959,8 +959,7 @@ pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) 
                 "unavailable"
             }
             .into(),
-            reason: "beberapa kandidat berdekatan; pilih yang paling cocok, jangan muat semuanya"
-                .into(),
+            reason: "several close candidates; pick the best match, do not load them all".into(),
         };
     }
 
@@ -983,7 +982,7 @@ pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) 
             .any(|ct| ct.iter().any(|t| tags.contains(t)) && !tags.is_empty());
         if conflict && !chosen.is_empty() {
             withheld.push(serde_json::json!({"id": s.id, "withheld": "conflict",
-                "reason": "kategori/tag sama dengan skill terpilih"}));
+                "reason": "same category/tag as the selected skill"}));
             continue;
         }
         if total + s.est_tokens > effective && !chosen.is_empty() {
@@ -1016,7 +1015,7 @@ pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) 
             "unavailable"
         }
         .into(),
-        reason: "skill terpilih di atas ambang keyakinan".into(),
+        reason: "selected skill is above the confidence threshold".into(),
     }
 }
 
@@ -1032,7 +1031,7 @@ pub fn search(candidates: &[Candidate], query: &str, limit: usize) -> Vec<Scored
             let score = (0.65 * layers.trigger + 0.35 * layers.keyword + negative).clamp(0.0, 1.0);
             let mut reasons = layers.matched.clone();
             for n in negative_matched.iter().take(3) {
-                reasons.push(format!("dikurangi: negative trigger '{n}'"));
+                reasons.push(format!("penalized: negative trigger '{n}'"));
             }
             ScoredSkill {
                 id: c.id.clone(),
@@ -1041,7 +1040,7 @@ pub fn search(candidates: &[Candidate], query: &str, limit: usize) -> Vec<Scored
                 score,
                 confidence: "medium".into(),
                 reason: if reasons.is_empty() {
-                    "kata kunci cocok".into()
+                    "keyword match".into()
                 } else {
                     reasons.join("; ")
                 },

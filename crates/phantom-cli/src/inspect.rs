@@ -44,7 +44,32 @@ pub struct Guidance {
 /// Panduan keputusan deterministik 4 cabang (spec §3.1), bukan nasihat LLM.
 /// `hard` di sini = temuan keras selain ketidaklengkapan murni, yang punya
 /// cabangnya sendiri.
-pub fn guidance(skill_id: &str, verdict: Option<&str>, findings: &[ClassifiedFinding]) -> Guidance {
+pub fn guidance(
+    skill_id: &str,
+    verdict: Option<&str>,
+    findings: &[ClassifiedFinding],
+    baseline_installed: bool,
+    scan_reasons: &[String],
+) -> Guidance {
+    // Kegagalan pemindai/path (mis. data-dir di balik symlink) bukan
+    // temuan keamanan: jangan pernah menyarankan override untuk ini.
+    let scanner_reason = scan_reasons.iter().find(|r| {
+        let l = r.to_lowercase();
+        l.contains("scan report is unreadable") || l.contains("symlink")
+    });
+    if findings.iter().any(|f| f.rule == "SCANNER-ERROR") || scanner_reason.is_some() {
+        return Guidance {
+            kind: "scanner_error".into(),
+            text: format!(
+                "The scanner produced no report for this skill{} — this is a \
+                 scanner/path failure (check the data directory path, including \
+                 any symlink pointing to it, and the scanner bundle), not a \
+                 security finding. Fix the path/scanner and re-run \
+                 `phantomskill sync`; do not override or baseline this.",
+                scanner_reason.map(|r| format!(": {r}")).unwrap_or_default()
+            ),
+        };
+    }
     let has_hard = findings
         .iter()
         .any(|f| f.hard && f.rule != "INCOMPLETE-ANALYSIS");
@@ -56,31 +81,47 @@ pub fn guidance(skill_id: &str, verdict: Option<&str>, findings: &[ClassifiedFin
         Guidance {
             kind: "hard".into(),
             text: format!(
-                "Baseline tidak bisa menekan temuan keras. Pilihan: jangan pakai \
-                 skill ini, atau override manusia dengan alasan tertulis \
-                 (`phantomskill override {skill_id} --reason \"...\"`) sesudah \
-                 membaca cuplikan di atas."
+                "A baseline cannot suppress hard findings. Options: do not use \
+                 this skill, or use a human override with a written reason \
+                 (`phantomskill override {skill_id} --reason \"...\"`) after \
+                 reading the snippets above."
             ),
         }
     } else if incomplete {
         Guidance {
             kind: "incomplete".into(),
-            text: "Tahan: lengkapi analisis / baseline penanda tinjauan; jangan \
-                   override hanya karena skor 0. Pindai ulang dengan \
-                   `phantomskill sync` bila belum ada verdict untuk hash saat ini."
+            text: "Hold: complete the analysis / review-marker baseline; do not \
+                   override just because the score is 0. Re-scan with \
+                   `phantomskill sync` if there is no verdict for the current hash yet."
                 .into(),
         }
     } else if verdict == Some("pass") {
         Guidance {
             kind: "pass".into(),
-            text: "Tidak ada tindakan; skill boleh di-route.".into(),
+            text: "No action needed; the skill may be routed.".into(),
+        }
+    } else if baseline_installed {
+        // Baseline sudah terpasang dan cocok hash, tapi gerbang tetap
+        // mengarantina (mis. rekomendasi CAUTION lunak): memasang
+        // baseline lagi tidak mengubah apa pun.
+        Guidance {
+            kind: "baseline_exhausted".into(),
+            text: format!(
+                "A curated baseline is already installed for this exact \
+                 content and the gate still quarantines the skill, so \
+                 installing another baseline will not help. Honest options: \
+                 wait for an updated baseline/release, use a human override \
+                 with a written reason (`phantomskill override {skill_id} \
+                 --reason \"...\"`) after reading the findings above, or do \
+                 not use this skill."
+            ),
         }
     } else {
         Guidance {
             kind: "soft_baseline".into(),
-            text: "Layak dipertimbangkan untuk baseline kurasi sempit \
-                   (rule+path+pesan sesempit mungkin, alasan+bukti file:baris \
-                   wajib) lalu pindai ulang."
+            text: "Worth considering for a narrow curated baseline \
+                   (rule+path+message as narrow as possible, reason+file:line evidence \
+                   required), then re-scan."
                 .into(),
         }
     }
@@ -174,11 +215,11 @@ pub fn run_inspect(ctx: &Ctx, skill_id: &str, json: bool) -> Result<i32> {
         if json {
             print_json(&serde_json::json!({
                 "schema": "inspect/1",
-                "error": format!("skill {skill_id} tidak ditemukan"),
+                "error": format!("skill {skill_id} not found"),
                 "skill_id": skill_id,
             }));
         } else {
-            eprintln!("skill {skill_id} tidak ditemukan");
+            eprintln!("skill {skill_id} not found");
         }
         return Ok(1);
     };
@@ -203,7 +244,7 @@ pub fn run_inspect(ctx: &Ctx, skill_id: &str, json: bool) -> Result<i32> {
     let cache_warning = if cache_matches {
         None
     } else {
-        Some("cache berubah / tidak ada, jalankan sync; cuplikan ditahan")
+        Some("cache changed / missing, run sync; snippets withheld")
     };
 
     let record = ctx.store.latest_scan_record(skill_id)?;
@@ -288,7 +329,19 @@ pub fn run_inspect(ctx: &Ctx, skill_id: &str, json: bool) -> Result<i32> {
     };
 
     let verdict = current.map(|r| r.verdict.as_str());
-    let guide = guidance(skill_id, verdict, &classified);
+    let scan_reasons: Vec<String> = current
+        .and_then(|r| serde_json::from_str(&r.verdict_reasons_json).ok())
+        .unwrap_or_default();
+    let baseline_installed = baseline["present"].as_bool() == Some(true)
+        && baseline["hash_matches"].as_bool() == Some(true)
+        && baseline["file_present"].as_bool() == Some(true);
+    let guide = guidance(
+        skill_id,
+        verdict,
+        &classified,
+        baseline_installed,
+        &scan_reasons,
+    );
     let exit_code = if skill.status == "approved" || override_active {
         0
     } else {
@@ -356,18 +409,18 @@ pub fn run_inspect(ctx: &Ctx, skill_id: &str, json: bool) -> Result<i32> {
     );
     println!("content_hash {}", skill.content_hash);
     if cache_matches {
-        println!("cache cocok dengan content_hash");
+        println!("cache matches content_hash");
     } else {
         println!(
-            "PERINGATAN: {} (hash cache: {})",
-            cache_warning.unwrap_or("cache tidak cocok"),
-            cache_hash.as_deref().unwrap_or("tidak ada")
+            "WARNING: {} (cache hash: {})",
+            cache_warning.unwrap_or("cache mismatch"),
+            cache_hash.as_deref().unwrap_or("none")
         );
     }
     match current {
         Some(r) => {
             println!(
-                "Pindai terakhir: {} · risiko {} ({}) · {} · kelengkapan {}",
+                "Latest scan: {} · risk {} ({}) · {} · completeness {}",
                 r.verdict,
                 r.risk_score
                     .map(|s| s.to_string())
@@ -377,7 +430,7 @@ pub fn run_inspect(ctx: &Ctx, skill_id: &str, json: bool) -> Result<i32> {
                 r.analysis_completeness.as_deref().unwrap_or("-"),
             );
             println!(
-                "  pemindai {} · gerbang {} · OSV {} · durasi {} ms · {}",
+                "  scanner {} · gate {} · OSV {} · duration {} ms · {}",
                 r.scanner_version,
                 r.gate_version,
                 r.osv_mode,
@@ -387,18 +440,20 @@ pub fn run_inspect(ctx: &Ctx, skill_id: &str, json: bool) -> Result<i32> {
                 r.scanned_at
             );
             if let Some(p) = &r.report_path {
-                println!("  laporan: {p}");
+                println!("  report: {p}");
             }
         }
         None => {
             if scan_stale {
-                println!("Pindai terakhir untuk hash lama (kedaluwarsa); belum ada verdict untuk hash saat ini.");
+                println!(
+                    "Latest scan is for an old hash (stale); no verdict for the current hash yet."
+                );
             } else {
-                println!("Belum ada pindai untuk skill ini.");
+                println!("No scan for this skill yet.");
             }
         }
     }
-    for (title, hard) in [("Temuan keras", true), ("Temuan non-keras", false)] {
+    for (title, hard) in [("Hard findings", true), ("Non-hard findings", false)] {
         let group: Vec<&InspectFinding> = findings.iter().filter(|f| f.hard == hard).collect();
         if group.is_empty() {
             continue;
@@ -407,8 +462,8 @@ pub fn run_inspect(ctx: &Ctx, skill_id: &str, json: bool) -> Result<i32> {
         for f in group {
             let loc = match (&f.file, f.line) {
                 (Some(file), Some(line)) => format!("{file}:{line}"),
-                (Some(file), None) => format!("{file} (lokasi tidak dilaporkan pemindai)"),
-                _ => "lokasi tidak dilaporkan pemindai".to_string(),
+                (Some(file), None) => format!("{file} (location not reported by scanner)"),
+                _ => "location not reported by scanner".to_string(),
             };
             println!(
                 "  [{}] {} {} {} — {}",
@@ -422,7 +477,7 @@ pub fn run_inspect(ctx: &Ctx, skill_id: &str, json: bool) -> Result<i32> {
                 println!("      {}", f.message);
             }
             if f.hard && !f.reason.is_empty() {
-                println!("      keras: {}", f.reason);
+                println!("      hard: {}", f.reason);
             }
             if let Some(snippet) = &f.snippet {
                 for l in snippet {
@@ -433,35 +488,35 @@ pub fn run_inspect(ctx: &Ctx, skill_id: &str, json: bool) -> Result<i32> {
     }
     if baseline["present"].as_bool() == Some(true) {
         println!(
-            "\nBaseline: ada (origin {}, hash {}, alasan: {}, peninjau: {}, ditinjau: {})",
+            "\nBaseline: present (origin {}, hash {}, reason: {}, reviewer: {}, reviewed: {})",
             baseline["origin"].as_str().unwrap_or("user"),
             if baseline["hash_matches"].as_bool() == Some(true) {
-                "cocok"
+                "matches"
             } else {
-                "kedaluwarsa"
+                "stale"
             },
             baseline["reason"].as_str().unwrap_or("-"),
             baseline["reviewer"].as_str().unwrap_or("-"),
             baseline["reviewed_at"].as_str().unwrap_or("-"),
         );
     } else {
-        println!("\nBaseline: tidak ada.");
+        println!("\nBaseline: none.");
     }
     if override_rec.is_some() {
         println!(
-            "Override: {} (alasan: {}, dibuat: {})",
+            "Override: {} (reason: {}, created: {})",
             if override_active {
-                "aktif untuk hash saat ini"
+                "active for the current hash"
             } else {
-                "ada tapi kedaluwarsa (hash berubah)"
+                "present but stale (hash changed)"
             },
             override_json["reason"].as_str().unwrap_or("-"),
             override_json["created_at"].as_str().unwrap_or("-"),
         );
     } else {
-        println!("Override: tidak ada.");
+        println!("Override: none.");
     }
-    println!("Panduan: {}", guide.text);
+    println!("Guidance: {}", guide.text);
     Ok(exit_code)
 }
 
@@ -499,21 +554,66 @@ mod tests {
 
     #[test]
     fn panduan_empat_cabang() {
-        let g = guidance("r/pdf", Some("quarantine"), &[finding("P2", true)]);
+        let g = guidance(
+            "r/pdf",
+            Some("quarantine"),
+            &[finding("P2", true)],
+            false,
+            &[],
+        );
         assert_eq!(g.kind, "hard");
         assert!(g.text.contains("phantomskill override r/pdf"));
         let g = guidance(
             "r/pdf",
             Some("quarantine"),
             &[finding("INCOMPLETE-ANALYSIS", true)],
+            false,
+            &[],
         );
         assert_eq!(g.kind, "incomplete");
-        let g = guidance("r/pdf", None, &[]);
+        let g = guidance("r/pdf", None, &[], false, &[]);
         assert_eq!(g.kind, "incomplete", "belum ada verdict = tahan");
-        let g = guidance("r/pdf", Some("quarantine"), &[finding("SC4", false)]);
+        let g = guidance(
+            "r/pdf",
+            Some("quarantine"),
+            &[finding("SC4", false)],
+            false,
+            &[],
+        );
         assert_eq!(g.kind, "soft_baseline");
-        let g = guidance("r/pdf", Some("pass"), &[finding("SC4", false)]);
+        let g = guidance("r/pdf", Some("pass"), &[finding("SC4", false)], false, &[]);
         assert_eq!(g.kind, "pass");
+        // Baseline sudah terpasang + CAUTION lunak: jangan suruh baseline lagi.
+        let g = guidance(
+            "r/pdf",
+            Some("quarantine"),
+            &[finding("CAUTION", false)],
+            true,
+            &[],
+        );
+        assert_eq!(g.kind, "baseline_exhausted");
+        assert!(g.text.contains("already installed"), "{}", g.text);
+        assert!(
+            g.text.contains("wait for an updated baseline"),
+            "{}",
+            g.text
+        );
+        assert!(!g.text.contains("Worth considering"), "{}", g.text);
+        // Kegagalan pemindai/symlink: diagnosis path, bukan override.
+        let reasons = vec![
+            "scan report is unreadable (exit Some(2)): symlink parent rejected;              scanner input path: /data/link/skill"
+                .to_string(),
+        ];
+        let g = guidance(
+            "r/pdf",
+            Some("quarantine"),
+            &[finding("SCANNER-ERROR", true)],
+            false,
+            &reasons,
+        );
+        assert_eq!(g.kind, "scanner_error");
+        assert!(g.text.contains("symlink"), "{}", g.text);
+        assert!(g.text.contains("do not override"), "{}", g.text);
     }
 
     #[test]

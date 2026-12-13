@@ -196,9 +196,16 @@ fn progress_log_dan_quiet() {
     assert!(out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("sync repo=fixture-repo done="), "{stderr}");
-    assert!(stderr.contains("2 skill, 2 lolos"), "{stderr}");
+    // Ringkasan permanen sekali saja (stdout), tidak diduplikasi progress.
+    assert!(!stderr.contains("2 skills, 2 approved"), "{stderr}");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("2 skill, 2 lolos, 0 karantina"), "{stdout}");
+    assert_eq!(
+        stdout
+            .matches("2 skills, 2 approved, 0 quarantined")
+            .count(),
+        1,
+        "{stdout}"
+    );
     assert!(stdout.contains("worker"), "{stdout}");
 
     // --quiet: stderr bersih, ringkasan stdout tetap. Skill diubah agar
@@ -207,7 +214,7 @@ fn progress_log_dan_quiet() {
     let out = run(&data2, &scanner2, &["sync", "--quiet"]);
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stderr), "");
-    assert!(String::from_utf8_lossy(&out.stdout).contains("2 lolos"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("2 approved"));
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&root2);
 }
@@ -267,5 +274,45 @@ fn concurrency_di_luar_rentang_galat_sebelum_sync() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn data_dir_symlink_sync_tetap_berhasil() {
+    // Regresi audit: data-dir di balik symlink membuat pemindai menolak
+    // semua input (0/35) tapi sync/doctor tampak sukses. Path yang
+    // diberikan ke pemindai kini dikanonikalisasi.
+    let root = temp_dir("symlink-data");
+    let scanner_path = root.join("fake-skillspector");
+    let script = format!(
+        "#!/bin/sh\ncase \"$2\" in\n  *data-link*) echo 'symlink parent rejected' >&2; exit 2 ;;\n  *) echo '{SAFE}' ;;\nesac\n"
+    );
+    fs::write(&scanner_path, script).unwrap();
+    fs::set_permissions(&scanner_path, fs::Permissions::from_mode(0o755)).unwrap();
+    let repo = fixture_repo(&root, &["alpha", "beta"]);
+    let real_data = root.join("data-real");
+    fs::create_dir_all(&real_data).unwrap();
+    let link_data = root.join("data-link");
+    std::os::unix::fs::symlink(&real_data, &link_data).unwrap();
+    let out = run(
+        &link_data,
+        &scanner_path,
+        &["repo", "add", repo.to_str().unwrap()],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = run(&link_data, &scanner_path, &["--json", "sync"]);
+    let summary = stdout_json(&out);
+    assert_eq!(summary[0]["approved"], 2, "{summary}");
+    assert_eq!(summary[0]["scanner_errors"], 0, "{summary}");
+    let out = run(&link_data, &scanner_path, &["doctor"]);
+    assert!(
+        out.status.success(),
+        "doctor: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     let _ = fs::remove_dir_all(&root);
 }

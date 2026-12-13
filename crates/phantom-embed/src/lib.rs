@@ -46,7 +46,7 @@ pub fn register_model(src: &Path, models_root: &Path) -> Result<(u64, String)> {
     let mut hashes = String::new();
     for name in MODEL_FILES {
         let from = find_model_file(src, name)
-            .ok_or_else(|| format!("file model {name} tidak ditemukan di {}", src.display()))?;
+            .ok_or_else(|| format!("model file {name} not found in {}", src.display()))?;
         let bytes = fs::read(&from)?;
         total += bytes.len() as u64;
         hashes.push_str(&sha256_hex(&bytes));
@@ -108,7 +108,7 @@ impl Embedder {
         let dir = model_dir(models_root);
         let read = |name: &str| -> Result<Vec<u8>> {
             fs::read(dir.join(name))
-                .map_err(|e| format!("model embedding belum terpasang ({name}: {e}); jalankan init --model-path <folder-model>").into())
+                .map_err(|e| format!("embedding model not installed yet ({name}: {e}); run init --model-path <model-folder>").into())
         };
         let model = UserDefinedEmbeddingModel::new(
             read("model_quantized.onnx")?,
@@ -123,7 +123,7 @@ impl Embedder {
         .with_quantization(QuantizationMode::Dynamic);
         let inner =
             TextEmbedding::try_new_from_user_defined(model, InitOptionsUserDefined::default())
-                .map_err(|e| format!("gagal memuat model embedding lokal: {e}"))?;
+                .map_err(|e| format!("failed to load the local embedding model: {e}"))?;
         Ok(Embedder { inner })
     }
 
@@ -134,7 +134,7 @@ impl Embedder {
             let vecs = self
                 .inner
                 .embed(chunk, Some(32))
-                .map_err(|e| format!("embedding gagal: {e}"))?;
+                .map_err(|e| format!("embedding failed: {e}"))?;
             out.extend(vecs);
         }
         Ok(out)

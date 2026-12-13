@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Uji installer lokal dengan fixture manifest+paket (tanpa jaringan luar).
+"""Test the installer locally with a manifest+package fixture (no external network).
 
 Unix: install.sh dengan PHANTOMSKILL_RELEASE_BASE_URL=file://...
-Windows: install.ps1 dengan server HTTP loopback.
-Kasus: pasang sukses (NO_INIT=1) dan checksum salah berhenti tanpa binary.
-Dipakai CI (.github/workflows/ci.yml) dan bisa dijalankan lokal.
+Windows: install.ps1 with a loopback HTTP server.
+Cases: successful install (NO_INIT=1) and bad checksum stops without a binary.
+Used by CI (.github/workflows/ci.yml) and runnable locally.
 """
 import hashlib
 import io
@@ -84,7 +84,7 @@ def run_installer(release_dir: pathlib.Path, install_dir: pathlib.Path, no_init=
         shell = shutil.which("pwsh") or shutil.which("powershell")
         if not shell:
             server.shutdown()
-            raise SystemExit("pwsh/powershell tidak ditemukan")
+            raise SystemExit("pwsh/powershell not found")
         try:
             return subprocess.run(
                 [shell, "-NoProfile", "-ExecutionPolicy", "Bypass",
@@ -102,7 +102,7 @@ def main():
     target = target_name()
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
-        # Sintaks sh selalu diperiksa.
+        # sh syntax is always checked.
         if not WINDOWS:
             subprocess.run(["sh", "-n", str(ROOT / "install.sh")], check=True)
 
@@ -113,24 +113,28 @@ def main():
         print(result.stdout)
         if result.returncode != 0:
             print(result.stderr, file=sys.stderr)
-            raise SystemExit(f"installer sukses-case gagal: exit {result.returncode}")
+            raise SystemExit(f"installer success case failed: exit {result.returncode}")
         exe = install_dir / ("phantomskill.exe" if WINDOWS else "phantomskill")
-        assert exe.is_file(), f"binary tidak terpasang di {exe}"
+        assert exe.is_file(), f"binary not installed at {exe}"
+        # Next steps use the absolute binary path (install dir may not be
+        # on PATH yet) and state the installed size.
+        assert f"{exe} sync" in result.stdout, result.stdout
+        assert "350 MB" in result.stdout, result.stdout
         if not WINDOWS:
-            assert os.access(exe, os.X_OK), "binary tidak executable"
+            assert os.access(exe, os.X_OK), "binary is not executable"
 
-        # Checksum salah: berhenti, tidak ada binary terpasang.
+        # Bad checksum: stops, no binary installed.
         release_bad = tmp / "release-bad"
         make_fixture(release_bad, target, bad_checksum=True)
         install_bad = tmp / "bin-bad"
         result = run_installer(release_bad, install_bad)
-        assert result.returncode != 0, "checksum salah harus gagal"
-        assert not (install_bad / exe.name).exists(), "checksum salah tidak boleh memasang binary"
+        assert result.returncode != 0, "bad checksum must fail"
+        assert not (install_bad / exe.name).exists(), "bad checksum must not install a binary"
         combined = result.stdout + result.stderr
         assert "checksum" in combined.lower(), combined
 
-        # Tanpa NO_INIT installer menjalankan init --yes --profile developer
-        # (dan tidak menjalankan sync). Unix saja: dummy Windows bukan exe asli.
+        # Without NO_INIT the installer runs init --yes --profile developer
+        # (and does not run sync). Unix only: the Windows dummy is not a real exe.
         if not WINDOWS:
             marker = tmp / "init-args.txt"
             os.environ["PHANTOMSKILL_TEST_MARKER"] = str(marker)

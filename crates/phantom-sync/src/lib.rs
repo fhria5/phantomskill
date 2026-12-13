@@ -16,19 +16,19 @@ impl SkillSource for GitHubSource {
     fn fetch(&self, dest: &Path) -> Result<String> {
         let interrupt = std::sync::atomic::AtomicBool::new(false);
         let mut prepare = gix::prepare_clone(self.url.as_str(), dest)
-            .map_err(|e| format!("clone {} gagal: {e}", self.url))?
+            .map_err(|e| format!("clone {} failed: {e}", self.url))?
             .with_shallow(gix::remote::fetch::Shallow::DepthAtRemote(
                 NonZeroU32::new(1).unwrap(),
             ));
         let (mut checkout, _outcome) = prepare
             .fetch_then_checkout(gix::progress::Discard, &interrupt)
-            .map_err(|e| format!("fetch {} gagal: {e}", self.url))?;
+            .map_err(|e| format!("fetch {} failed: {e}", self.url))?;
         let (repo, _checkout_outcome) = checkout
             .main_worktree(gix::progress::Discard, &interrupt)
-            .map_err(|e| format!("checkout {} gagal: {e}", self.url))?;
+            .map_err(|e| format!("checkout {} failed: {e}", self.url))?;
         let head = repo
             .head_id()
-            .map_err(|e| format!("HEAD tidak terbaca: {e}"))?;
+            .map_err(|e| format!("HEAD is unreadable: {e}"))?;
         Ok(head.to_string())
     }
 }
@@ -39,7 +39,7 @@ pub struct LocalDirSource {
 impl SkillSource for LocalDirSource {
     fn fetch(&self, dest: &Path) -> Result<String> {
         if !self.path.is_dir() {
-            return Err(format!("folder lokal tidak ditemukan: {}", self.path.display()).into());
+            return Err(format!("local folder not found: {}", self.path.display()).into());
         }
         copy_dir(&self.path, dest)?;
         let hash = hash_dir(dest)?;
@@ -96,36 +96,40 @@ fn github_owner_repo(url: &str) -> Option<(String, String)> {
 
 fn fetch_github_tarball(url: &str, dest: &Path, pin: &str) -> Result<String> {
     if pin.len() != 40 || !pin.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(format!("pin bukan SHA commit 40-hex: {pin}").into());
+        return Err(format!("pin is not a 40-hex commit SHA: {pin}").into());
     }
     let (owner, repo) = github_owner_repo(url)
-        .ok_or_else(|| format!("pin hanya didukung untuk repo github.com: {url}"))?;
+        .ok_or_else(|| format!("pins are only supported for github.com repos: {url}"))?;
     let tarball = format!("https://codeload.github.com/{owner}/{repo}/tar.gz/{pin}");
     let client = reqwest::blocking::Client::builder()
         .user_agent("phantomskill")
         .build()
-        .map_err(|e| format!("klien unduh gagal: {e}"))?;
+        .map_err(|e| format!("download client failed: {e}"))?;
     let resp = client
         .get(&tarball)
         .send()
-        .map_err(|e| format!("unduh tarball terpin gagal: {e}"))?;
+        .map_err(|e| format!("downloading the pinned tarball failed: {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("unduh tarball terpin gagal: HTTP {}", resp.status()).into());
+        return Err(format!(
+            "downloading the pinned tarball failed: HTTP {}",
+            resp.status()
+        )
+        .into());
     }
     let bytes = resp
         .bytes()
-        .map_err(|e| format!("baca tarball terpin gagal: {e}"))?;
+        .map_err(|e| format!("reading the pinned tarball failed: {e}"))?;
     fs::create_dir_all(dest)?;
     let gz = flate2::read::GzDecoder::new(&bytes[..]);
     let mut archive = tar::Archive::new(gz);
     for entry in archive
         .entries()
-        .map_err(|e| format!("tarball terpin rusak: {e}"))?
+        .map_err(|e| format!("pinned tarball is corrupt: {e}"))?
     {
-        let mut entry = entry.map_err(|e| format!("tarball terpin rusak: {e}"))?;
+        let mut entry = entry.map_err(|e| format!("pinned tarball is corrupt: {e}"))?;
         let path = entry
             .path()
-            .map_err(|e| format!("path tarball tidak valid: {e}"))?
+            .map_err(|e| format!("invalid tarball path: {e}"))?
             .into_owned();
         // Buang komponen pertama "<repo>-<pin>/"; tolak path keluar dest.
         let mut comps = path.components();
@@ -140,7 +144,7 @@ fn fetch_github_tarball(url: &str, dest: &Path, pin: &str) -> Result<String> {
                 std::path::Component::ParentDir | std::path::Component::RootDir
             )
         }) {
-            return Err(format!("path tarball keluar folder: {}", path.display()).into());
+            return Err(format!("tarball path escapes the folder: {}", path.display()).into());
         }
         let target = dest.join(&rel);
         if let Some(parent) = target.parent() {
@@ -148,7 +152,7 @@ fn fetch_github_tarball(url: &str, dest: &Path, pin: &str) -> Result<String> {
         }
         entry
             .unpack(&target)
-            .map_err(|e| format!("ekstrak tarball terpin gagal: {e}"))?;
+            .map_err(|e| format!("extracting the pinned tarball failed: {e}"))?;
     }
     Ok(pin.to_string())
 }

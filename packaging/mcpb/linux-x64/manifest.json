@@ -1,0 +1,49 @@
+{
+  "$schema": "https://raw.githubusercontent.com/modelcontextprotocol/mcpb/main/schemas/mcpb-manifest-v0.4.schema.json",
+  "manifest_version": "0.4",
+  "name": "phantomskill",
+  "display_name": "PhantomSkill",
+  "version": "0.2.2",
+  "description": "Local skill router: security-scans agent skills, loads only matches via MCP.",
+  "long_description": "Linux x64 only. NOT ready on first launch: PhantomSkill must be initialized once in a terminal (`phantomskill init --profile developer`, then `sync` and `index`; first sync 10-25 minutes) before routing works. The phantom_status tool reports setup.next_steps until then. See https://github.com/fhria5/phantomskill",
+  "author": {
+    "name": "Fahriannor",
+    "url": "https://github.com/fhria5"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fhria5/phantomskill"
+  },
+  "license": "Apache-2.0",
+  "icon": "icon.png",
+  "server": {
+    "type": "binary",
+    "entry_point": "server/phantomskill",
+    "mcp_config": {
+      "command": "${__dirname}/server/phantomskill",
+      "args": [
+        "mcp",
+        "serve"
+      ]
+    }
+  },
+  "tools": [
+    {
+      "name": "phantom_route"
+    },
+    {
+      "name": "phantom_load"
+    },
+    {
+      "name": "phantom_search"
+    },
+    {
+      "name": "phantom_status"
+    }
+  ],
+  "compatibility": {
+    "platforms": [
+      "linux"
+    ]
+  }
+}

@@ -13,13 +13,13 @@ pub fn map_target(os: &str, arch: &str) -> Result<&'static str> {
         ("macos", "aarch64") => Ok("macos-arm64"),
         ("windows", "x86_64") => Ok("windows-x64"),
         ("macos", "x86_64") => Err(
-            "Mac Intel (macos-x64) tidak didukung: ONNX Runtime tidak lagi \
-             menyediakan build untuknya. PhantomSkill tersedia untuk Linux \
+            "Mac Intel (macos-x64) is not supported: ONNX Runtime no longer \
+             provides a build for it. PhantomSkill is available for Linux \
              x64/arm64, macOS Apple Silicon, dan Windows x64."
                 .into(),
         ),
         _ => Err(format!(
-            "platform {os}/{arch} tidak didukung. Target rilis PhantomSkill: {}.",
+            "platform {os}/{arch} is not supported. PhantomSkill release targets: {}.",
             SUPPORTED_TARGETS.join(", ")
         )
         .into()),
@@ -47,7 +47,7 @@ mod tests {
     fn mac_intel_ditolak_jelas() {
         let err = map_target("macos", "x86_64").unwrap_err().to_string();
         assert!(err.contains("Mac Intel"), "{err}");
-        assert!(err.contains("tidak didukung"), "{err}");
+        assert!(err.contains("not supported"), "{err}");
     }
 
     #[test]

@@ -45,7 +45,7 @@ const KNOWN_TARGETS: &[&str] = &[
 impl DistManifest {
     pub fn parse(json: &str) -> Result<Self> {
         let m: DistManifest =
-            serde_json::from_str(json).map_err(|e| format!("manifest rilis tidak valid: {e}"))?;
+            serde_json::from_str(json).map_err(|e| format!("release manifest is invalid: {e}"))?;
         m.validate()?;
         Ok(m)
     }
@@ -56,10 +56,10 @@ impl DistManifest {
         if let Some(schema) = &self.schema {
             let major = schema
                 .strip_prefix("phantomskill-manifest/")
-                .ok_or_else(|| format!("schema manifest tidak dikenal: {schema}"))?;
+                .ok_or_else(|| format!("unknown manifest schema: {schema}"))?;
             if major != "1" && major != "2" {
                 return Err(format!(
-                    "schema manifest {schema} tidak didukung binary ini; perbarui PhantomSkill"
+                    "manifest schema {schema} is not supported by this binary; update PhantomSkill"
                 )
                 .into());
             }
@@ -67,28 +67,26 @@ impl DistManifest {
         let mut seen = std::collections::BTreeSet::new();
         for e in &self.packages {
             if !KNOWN_NAMES.contains(&e.name.as_str()) {
-                return Err(format!("entri manifest name tidak dikenal: {}", e.name).into());
+                return Err(format!("unknown manifest entry name: {}", e.name).into());
             }
             if !KNOWN_TARGETS.contains(&e.target.as_str()) {
-                return Err(format!(
-                    "entri manifest {} target tidak dikenal: {}",
-                    e.name, e.target
-                )
-                .into());
+                return Err(
+                    format!("manifest entry {} has unknown target: {}", e.name, e.target).into(),
+                );
             }
             if e.version.trim().is_empty() {
-                return Err(format!("entri manifest {} tanpa version", e.name).into());
+                return Err(format!("manifest entry {} has no version", e.name).into());
             }
             if e.file.is_empty()
                 || e.file.contains('/')
                 || e.file.contains('\\')
                 || e.file.contains("..")
             {
-                return Err(format!("nama file manifest tidak aman: {:?}", e.file).into());
+                return Err(format!("unsafe manifest file name: {:?}", e.file).into());
             }
             if e.sha256.len() != 64 || !e.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
                 return Err(format!(
-                    "sha256 manifest {} ({}) bukan hex 64 karakter",
+                    "manifest sha256 {} ({}) is not 64 hex characters",
                     e.name, e.target
                 )
                 .into());
@@ -114,8 +112,7 @@ impl DistManifest {
     /// Entri wajib: hilang = galat jelas (fail-closed), bukan lewati diam-diam.
     pub fn require(&self, name: &str, target: &str) -> Result<&PackageEntry> {
         self.find(name, target).ok_or_else(|| {
-            format!("manifest rilis tidak punya paket {name} untuk target {target}; berhenti")
-                .into()
+            format!("release manifest has no {name} package for target {target}; stopping").into()
         })
     }
 }
@@ -125,7 +122,7 @@ pub fn verify_package(archive: &Path, expected_sha256: &str) -> Result<String> {
     let actual = sha256_file(archive)?;
     if !actual.eq_ignore_ascii_case(expected_sha256.trim()) {
         return Err(format!(
-            "checksum paket tidak cocok untuk {}: manifest {}, file {} — berhenti, tidak diekstrak",
+            "package checksum mismatch for {}: manifest {}, file {} — stopping, not extracted",
             archive.display(),
             expected_sha256,
             actual
@@ -167,7 +164,7 @@ fn unpack_tar<R: Read>(reader: R, dest: &Path) -> Result<u64> {
             if rel.as_os_str() == "." || rel.as_os_str() == "./" {
                 continue;
             }
-            return Err(format!("path tidak aman di paket: {}", rel.display()).into());
+            return Err(format!("unsafe path in package: {}", rel.display()).into());
         };
         let kind = entry.header().entry_type();
         let target = dest.join(&rel);
@@ -186,7 +183,7 @@ fn unpack_tar<R: Read>(reader: R, dest: &Path) -> Result<u64> {
             )?;
             extracted += copied;
             if extracted > MAX_EXTRACT_BYTES {
-                return Err("paket terekstrak melebihi batas 4 GiB; berhenti".into());
+                return Err("extracted package exceeds the 4 GiB limit; stopping".into());
             }
             #[cfg(unix)]
             {
@@ -200,7 +197,7 @@ fn unpack_tar<R: Read>(reader: R, dest: &Path) -> Result<u64> {
             let link = entry
                 .link_name()?
                 .map(|p| p.into_owned())
-                .ok_or("tautan tanpa target di paket")?;
+                .ok_or("link without a target in package")?;
             let resolved = if link.is_absolute() {
                 None
             } else {
@@ -237,9 +234,11 @@ fn unpack_tar<R: Read>(reader: R, dest: &Path) -> Result<u64> {
                 }
             };
             if resolved.is_none() {
-                return Err(
-                    format!("tautan keluar folder tujuan di paket: {}", rel.display()).into(),
-                );
+                return Err(format!(
+                    "link escapes the destination folder in package: {}",
+                    rel.display()
+                )
+                .into());
             }
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
@@ -247,10 +246,10 @@ fn unpack_tar<R: Read>(reader: R, dest: &Path) -> Result<u64> {
             #[cfg(unix)]
             std::os::unix::fs::symlink(&link, &target)?;
             #[cfg(not(unix))]
-            return Err("paket berisi tautan; platform ini tidak mendukungnya".into());
+            return Err("package contains links; this platform does not support them".into());
             files += 1;
         } else {
-            return Err(format!("jenis entri tidak didukung di paket: {}", rel.display()).into());
+            return Err(format!("unsupported entry type in package: {}", rel.display()).into());
         }
     }
     Ok(files)
@@ -274,12 +273,12 @@ fn crc32(bytes: &[u8]) -> u32 {
 fn u16le(b: &[u8], off: usize) -> Result<u16> {
     b.get(off..off + 2)
         .map(|v| u16::from_le_bytes([v[0], v[1]]))
-        .ok_or_else(|| "paket zip terpotong".into())
+        .ok_or_else(|| "truncated zip package".into())
 }
 fn u32le(b: &[u8], off: usize) -> Result<u32> {
     b.get(off..off + 4)
         .map(|v| u32::from_le_bytes([v[0], v[1], v[2], v[3]]))
-        .ok_or_else(|| "paket zip terpotong".into())
+        .ok_or_else(|| "truncated zip package".into())
 }
 
 /// Ekstrak `.zip` (paket Windows) dengan aturan path yang sama seperti tar:
@@ -290,13 +289,13 @@ fn u32le(b: &[u8], off: usize) -> Result<u32> {
 fn unpack_zip(archive: &Path, dest: &Path) -> Result<u64> {
     let data = fs::read(archive)?;
     if data.len() as u64 > MAX_EXTRACT_BYTES {
-        return Err("paket zip melebihi batas ukuran; berhenti".into());
+        return Err("zip package exceeds the size limit; stopping".into());
     }
     // End of central directory: cari tanda tangan dari belakang.
     let eocd = (0..=data.len().saturating_sub(22))
         .rev()
         .find(|&i| data[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])
-        .ok_or("paket zip tidak valid: akhir direktori tidak ditemukan")?;
+        .ok_or("invalid zip package: end of directory not found")?;
     let total = u16le(&data, eocd + 10)? as usize;
     let cd_offset = u32le(&data, eocd + 16)? as usize;
     let mut files = 0u64;
@@ -304,7 +303,7 @@ fn unpack_zip(archive: &Path, dest: &Path) -> Result<u64> {
     let mut pos = cd_offset;
     for _ in 0..total {
         if data.get(pos..pos + 4) != Some(&[0x50, 0x4b, 0x01, 0x02]) {
-            return Err("paket zip tidak valid: direktori pusat rusak".into());
+            return Err("invalid zip package: central directory is corrupt".into());
         }
         let flags = u16le(&data, pos + 8)?;
         let method = u16le(&data, pos + 10)?;
@@ -317,24 +316,24 @@ fn unpack_zip(archive: &Path, dest: &Path) -> Result<u64> {
         let ext_attr = u32le(&data, pos + 38)?;
         let local_off = u32le(&data, pos + 42)? as usize;
         if flags & 0x1 != 0 || comp_size == u32::MAX as usize || raw_size == u32::MAX as usize {
-            return Err("paket zip terenkripsi/ZIP64 tidak didukung; berhenti".into());
+            return Err("encrypted/ZIP64 zip packages are not supported; stopping".into());
         }
         let name_bytes = data
             .get(pos + 46..pos + 46 + name_len)
-            .ok_or("paket zip terpotong")?;
+            .ok_or("truncated zip package")?;
         let raw = String::from_utf8_lossy(name_bytes).replace('\\', "/");
         pos += 46 + name_len + extra_len + comment_len;
 
         // Header lokal: lewati nama+extra-nya untuk mencapai data.
         if data.get(local_off..local_off + 4) != Some(&[0x50, 0x4b, 0x03, 0x04]) {
-            return Err("paket zip tidak valid: header lokal rusak".into());
+            return Err("invalid zip package: local header is corrupt".into());
         }
         let l_name = u16le(&data, local_off + 26)? as usize;
         let l_extra = u16le(&data, local_off + 28)? as usize;
         let data_start = local_off + 30 + l_name + l_extra;
         let comp = data
             .get(data_start..data_start + comp_size)
-            .ok_or("paket zip terpotong")?;
+            .ok_or("truncated zip package")?;
         let content: Vec<u8> = match method {
             0 => comp.to_vec(),
             8 => {
@@ -342,21 +341,22 @@ fn unpack_zip(archive: &Path, dest: &Path) -> Result<u64> {
                 flate2::read::DeflateDecoder::new(comp)
                     .take(MAX_EXTRACT_BYTES + 1)
                     .read_to_end(&mut out)
-                    .map_err(|e| format!("entri zip {raw} gagal didekompresi: {e}"))?;
+                    .map_err(|e| format!("zip entry {raw} failed to decompress: {e}"))?;
                 out
             }
             other => {
-                return Err(
-                    format!("metode kompresi zip {other} tidak didukung ({raw}); berhenti").into(),
+                return Err(format!(
+                    "zip compression method {other} is not supported ({raw}); stopping"
                 )
+                .into())
             }
         };
         if content.len() != raw_size || crc32(&content) != crc {
-            return Err(format!("entri zip {raw} rusak (ukuran/CRC tidak cocok)").into());
+            return Err(format!("zip entry {raw} is corrupt (size/CRC mismatch)").into());
         }
         extracted += content.len() as u64;
         if extracted > MAX_EXTRACT_BYTES {
-            return Err("paket terekstrak melebihi batas 4 GiB; berhenti".into());
+            return Err("extracted package exceeds the 4 GiB limit; stopping".into());
         }
         if raw.ends_with('/') {
             if let Some(rel) = safe_rel_path(Path::new(raw.trim_end_matches('/'))) {
@@ -365,7 +365,7 @@ fn unpack_zip(archive: &Path, dest: &Path) -> Result<u64> {
             continue;
         }
         let Some(rel) = safe_rel_path(Path::new(&raw)) else {
-            return Err(format!("path tidak aman di paket: {raw}").into());
+            return Err(format!("unsafe path in package: {raw}").into());
         };
         let target = dest.join(&rel);
         if let Some(parent) = target.parent() {
@@ -383,12 +383,14 @@ fn unpack_zip(archive: &Path, dest: &Path) -> Result<u64> {
                     )
                 });
             if escapes {
-                return Err(format!("tautan keluar folder tujuan di paket: {raw}").into());
+                return Err(
+                    format!("link escapes the destination folder in package: {raw}").into(),
+                );
             }
             #[cfg(unix)]
             std::os::unix::fs::symlink(link_path, &target)?;
             #[cfg(not(unix))]
-            return Err("paket berisi tautan; platform ini tidak mendukungnya".into());
+            return Err("package contains links; this platform does not support them".into());
             files += 1;
             continue;
         }
@@ -414,7 +416,7 @@ pub fn install_package(archive: &Path, expected_sha256: &str, dest: &Path) -> Re
         .unwrap_or_default()
         .to_string_lossy()
         .to_lowercase();
-    let parent = dest.parent().ok_or("folder tujuan tanpa induk")?;
+    let parent = dest.parent().ok_or("destination folder has no parent")?;
     fs::create_dir_all(parent)?;
     let tmp = parent.join(format!(".install-tmp-{}", std::process::id()));
     if tmp.exists() {
@@ -431,7 +433,7 @@ pub fn install_package(archive: &Path, expected_sha256: &str, dest: &Path) -> Re
             unpack_zip(archive, &tmp)
         } else {
             Err(format!(
-                "format paket tidak dikenal: {} (pakai .tar.gz, .zip, atau .tar.xz lama)",
+                "unknown package format: {} (use .tar.gz, .zip, or legacy .tar.xz)",
                 archive.display()
             )
             .into())

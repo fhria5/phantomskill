@@ -89,11 +89,11 @@ pub fn eta_secs(durations: &[Duration], remaining: usize, workers: usize) -> Opt
 /// Format durasi ringkas Indonesia: `45d`, `2m10d`, `1j05m`.
 pub fn fmt_duration(secs: u64) -> String {
     if secs < 60 {
-        format!("{secs}d")
+        format!("{secs}s")
     } else if secs < 3600 {
-        format!("{}m{:02}d", secs / 60, secs % 60)
+        format!("{}m{:02}s", secs / 60, secs % 60)
     } else {
-        format!("{}j{:02}m", secs / 3600, (secs % 3600) / 60)
+        format!("{}h{:02}m", secs / 3600, (secs % 3600) / 60)
     }
 }
 
@@ -146,12 +146,12 @@ impl Progress {
     /// Baris status TTY (tanpa `\r`/hapus baris; itu urusan penulis).
     fn tty_line(&self, st: &State) -> String {
         let eta = match self.eta(st) {
-            Some(s) => format!("±{} lagi", fmt_duration(s)),
-            None if st.done >= self.total => "selesai".to_string(),
-            None => "menghitung…".to_string(),
+            Some(s) => format!("±{} left", fmt_duration(s)),
+            None if st.done >= self.total => "done".to_string(),
+            None => "estimating…".to_string(),
         };
         format!(
-            "{}: memindai {}/{} · lolos {} · karantina {} · cache {} · {} ({} worker)",
+            "{}: scanning {}/{} · approved {} · quarantined {} · cached {} · {} ({} workers)",
             self.repo,
             st.done,
             self.total,
@@ -258,17 +258,30 @@ impl Progress {
                 });
                 eprintln!("{event}");
             }
-            ProgressMode::Tty | ProgressMode::Log => {
-                let short = &commit[..12.min(commit.len())];
-                let prefix = if self.mode == ProgressMode::Tty {
-                    "\r\x1b[2K"
-                } else {
-                    ""
-                };
-                eprintln!(
-                    "{prefix}{} @ {}: {} skill, {} lolos, {} karantina, {} dipindai, {} cache, {} dtk, {} worker",
-                    self.repo, short, skills, approved, quarantined, scanned, cached,
-                    duration_secs, self.workers
+            ProgressMode::Tty => {
+                // Hanya bersihkan baris status: ringkasan permanen dicetak
+                // sekali oleh pemanggil (stdout), bukan dua kali.
+                let _ = (
+                    commit,
+                    skills,
+                    approved,
+                    quarantined,
+                    scanned,
+                    cached,
+                    duration_secs,
+                );
+                eprint!("\r\x1b[2K");
+                let _ = std::io::stderr().flush();
+            }
+            ProgressMode::Log => {
+                let _ = (
+                    commit,
+                    skills,
+                    approved,
+                    quarantined,
+                    scanned,
+                    cached,
+                    duration_secs,
                 );
             }
         }
@@ -357,9 +370,9 @@ mod tests {
 
     #[test]
     fn duration_format() {
-        assert_eq!(fmt_duration(45), "45d");
-        assert_eq!(fmt_duration(130), "2m10d");
-        assert_eq!(fmt_duration(3900), "1j05m");
+        assert_eq!(fmt_duration(45), "45s");
+        assert_eq!(fmt_duration(130), "2m10s");
+        assert_eq!(fmt_duration(3900), "1h05m");
     }
 
     #[test]
@@ -404,7 +417,7 @@ mod tests {
         };
         assert_eq!(
             p.tty_line(&st),
-            "anthropics-skills: memindai 12/19 · lolos 9 · karantina 3 · cache 2 · ±35d lagi (4 worker)"
+            "anthropics-skills: scanning 12/19 · approved 9 · quarantined 3 · cached 2 · ±35s left (4 workers)"
         );
         assert_eq!(
             p.log_line(&st),
@@ -412,6 +425,6 @@ mod tests {
         );
         // Awal: menghitung…
         let st0 = State::default();
-        assert!(p.tty_line(&st0).contains("menghitung…"));
+        assert!(p.tty_line(&st0).contains("estimating…"));
     }
 }

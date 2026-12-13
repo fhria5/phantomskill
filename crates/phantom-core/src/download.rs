@@ -33,7 +33,7 @@ pub fn is_allowed_host(host: &str) -> bool {
 
 /// Validasi URL unduhan. Mengembalikan URL terparse.
 pub fn validate_url(url: &str) -> Result<reqwest::Url> {
-    let parsed = reqwest::Url::parse(url).map_err(|e| format!("URL tidak valid {url:?}: {e}"))?;
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("invalid URL {url:?}: {e}"))?;
     match parsed.scheme() {
         "file" => Ok(parsed),
         "https" => {
@@ -42,7 +42,7 @@ pub fn validate_url(url: &str) -> Result<reqwest::Url> {
                 Ok(parsed)
             } else {
                 Err(format!(
-                    "host {host} tidak ada di allowlist unduhan rilis ({}); berhenti",
+                    "host {host} is not in the release download allowlist ({}); stopping",
                     ALLOWED_HOSTS.join(", ")
                 )
                 .into())
@@ -54,20 +54,20 @@ pub fn validate_url(url: &str) -> Result<reqwest::Url> {
                 Ok(parsed)
             } else {
                 Err(format!(
-                    "HTTP polos ke {host} ditolak; unduhan rilis wajib HTTPS \
-                     (HTTP hanya untuk loopback uji lokal)"
+                    "plain HTTP to {host} is rejected; release downloads require HTTPS \
+                     (HTTP only for local test loopback)"
                 )
                 .into())
             }
         }
-        other => Err(format!("skema URL {other}:// ditolak; pakai HTTPS").into()),
+        other => Err(format!("URL scheme {other}:// is rejected; use HTTPS").into()),
     }
 }
 
 fn client() -> Result<reqwest::blocking::Client> {
     let policy = reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() >= MAX_REDIRECTS {
-            return attempt.error(format!("redirect melebihi {MAX_REDIRECTS} kali; berhenti"));
+            return attempt.error(format!("redirects exceed {MAX_REDIRECTS}; stopping"));
         }
         match validate_url(attempt.url().as_str()) {
             Ok(_) => attempt.follow(),
@@ -86,18 +86,18 @@ pub fn fetch_bytes(url: &str, max_bytes: u64) -> Result<Vec<u8>> {
     let parsed = validate_url(url)?;
     if parsed.scheme() == "file" {
         let path = file_url_path(&parsed)?;
-        let mut f = fs::File::open(&path)
-            .map_err(|e| format!("tidak bisa membaca {}: {e}", path.display()))?;
+        let mut f =
+            fs::File::open(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         return read_capped(&mut f, max_bytes, url);
     }
     let resp = client()?
         .get(parsed)
         .timeout(Duration::from_secs(60))
         .send()
-        .map_err(|e| format!("unduh {url} gagal: {e}"))?;
+        .map_err(|e| format!("download {url} failed: {e}"))?;
     let mut resp = resp
         .error_for_status()
-        .map_err(|e| format!("unduh {url} gagal: {e}"))?;
+        .map_err(|e| format!("download {url} failed: {e}"))?;
     read_capped(&mut resp, max_bytes, url)
 }
 
@@ -107,12 +107,14 @@ fn read_capped<R: Read>(reader: &mut R, max_bytes: u64, url: &str) -> Result<Vec
     loop {
         let n = reader
             .read(&mut buf)
-            .map_err(|e| format!("baca {url} terputus: {e}"))?;
+            .map_err(|e| format!("reading {url} was interrupted: {e}"))?;
         if n == 0 {
             break;
         }
         if out.len() as u64 + n as u64 > max_bytes {
-            return Err(format!("isi {url} melebihi batas {max_bytes} byte; berhenti").into());
+            return Err(
+                format!("content of {url} exceeds the {max_bytes} byte limit; stopping").into(),
+            );
         }
         out.extend_from_slice(&buf[..n]);
     }
@@ -121,7 +123,7 @@ fn read_capped<R: Read>(reader: &mut R, max_bytes: u64, url: &str) -> Result<Vec
 
 fn file_url_path(url: &reqwest::Url) -> Result<PathBuf> {
     url.to_file_path()
-        .map_err(|_| format!("URL file tidak valid: {url}").into())
+        .map_err(|_| format!("invalid file URL: {url}").into())
 }
 
 /// Unduh ke `dest` lewat `<dest>.part`, verifikasi ukuran + SHA-256
@@ -136,8 +138,8 @@ pub fn download_verified(
 ) -> Result<u64> {
     if expected_size > max_bytes {
         return Err(format!(
-            "paket {} ({expected_size} byte) melebihi batas unduhan {max_bytes} byte \
-             (update.max_package_mb); berhenti sebelum unduh",
+            "package {} ({expected_size} bytes) exceeds the download limit of {max_bytes} bytes \
+             (update.max_package_mb); stopping before download",
             dest.display()
         )
         .into());
@@ -159,7 +161,7 @@ pub fn download_verified(
             *written += chunk.len() as u64;
             if *written > expected_size || *written > max_bytes {
                 return Err(format!(
-                    "unduhan {url} melebihi ukuran manifest {expected_size} byte; berhenti"
+                    "download {url} exceeds the manifest size of {expected_size} bytes; stopping"
                 )
                 .into());
             }
@@ -169,7 +171,7 @@ pub fn download_verified(
         if parsed.scheme() == "file" {
             let path = file_url_path(&parsed)?;
             let mut f = fs::File::open(&path)
-                .map_err(|e| format!("tidak bisa membaca {}: {e}", path.display()))?;
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
             let mut buf = [0u8; 64 * 1024];
             loop {
                 let n = f.read(&mut buf)?;
@@ -183,13 +185,13 @@ pub fn download_verified(
                 .get(parsed)
                 .timeout(Duration::from_secs(1800))
                 .send()
-                .map_err(|e| format!("unduh {url} gagal: {e}"))?
+                .map_err(|e| format!("download {url} failed: {e}"))?
                 .error_for_status()
-                .map_err(|e| format!("unduh {url} gagal: {e}"))?;
+                .map_err(|e| format!("download {url} failed: {e}"))?;
             if let Some(len) = resp.content_length() {
                 if len != expected_size {
                     return Err(format!(
-                        "ukuran {url} dari server {len} byte, manifest {expected_size} byte; berhenti"
+                        "size of {url} from server is {len} bytes, manifest says {expected_size} bytes; stopping"
                     )
                     .into());
                 }
@@ -198,7 +200,7 @@ pub fn download_verified(
             loop {
                 let n = resp
                     .read(&mut buf)
-                    .map_err(|e| format!("unduhan {url} terputus: {e}"))?;
+                    .map_err(|e| format!("download {url} was interrupted: {e}"))?;
                 if n == 0 {
                     break;
                 }
@@ -209,16 +211,16 @@ pub fn download_verified(
         drop(out);
         if written != expected_size {
             return Err(format!(
-                "unduhan {url} tidak utuh: {written} dari {expected_size} byte; \
-                 tidak dipasang"
+                "download {url} is incomplete: {written} of {expected_size} bytes; \
+                 not installed"
             )
             .into());
         }
         let actual = sha256_file(&part)?;
         if !actual.eq_ignore_ascii_case(expected_sha256.trim()) {
             return Err(format!(
-                "checksum paket tidak cocok untuk {}: manifest {}, file {} — \
-                 berhenti, tidak diekstrak, instalasi lama utuh",
+                "package checksum mismatch for {}: manifest {}, file {} — \
+                 stopping, not extracted, existing installation intact",
                 dest.display(),
                 expected_sha256,
                 actual
@@ -239,7 +241,7 @@ pub fn download_verified(
 pub fn sibling_url(manifest_url: &str, file: &str) -> Result<String> {
     let mut url = validate_url(manifest_url)?;
     url.path_segments_mut()
-        .map_err(|_| "URL manifest tidak bisa diturunkan ke URL paket")?
+        .map_err(|_| "manifest URL cannot be derived into a package URL")?
         .pop()
         .push(file);
     url.set_query(None);

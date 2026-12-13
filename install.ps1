@@ -2,15 +2,15 @@
 #
 #   irm https://github.com/fhria5/phantomskill/releases/latest/download/install.ps1 | iex
 #
-# Skrip pendek dan terbaca: unduh manifest.json + paket binary dari
-# GitHub Releases resmi, verifikasi SHA-256 SEBELUM ekstrak/menjalankan
-# apa pun, pasang ke %LOCALAPPDATA%\PhantomSkill\bin (tanpa admin,
-# tanpa mengedit PATH/registry), lalu jalankan
+# Short, readable script: downloads manifest.json + the binary package from
+# the official GitHub Releases, verifies SHA-256 BEFORE extracting/running
+# anything, installs to %LOCALAPPDATA%\PhantomSkill\bin (no admin,
+# no editing PATH/registry), then runs
 # `phantomskill init --yes --profile developer`.
-# Alternatif manual terverifikasi: INSTALL.md.
+# Verified manual alternative: INSTALL.md.
 #
 # Env: PHANTOMSKILL_INSTALL_DIR, PHANTOMSKILL_VERSION (pin tag),
-#      PHANTOMSKILL_NO_INIT=1, PHANTOMSKILL_RELEASE_BASE_URL (mirror/uji).
+#      PHANTOMSKILL_NO_INIT=1, PHANTOMSKILL_RELEASE_BASE_URL (mirror/testing).
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -18,7 +18,7 @@ Set-StrictMode -Version Latest
 $Repo = "fhria5/phantomskill"
 $Target = "windows-x64"
 if ($env:PROCESSOR_ARCHITECTURE -ne "AMD64") {
-    throw "Arsitektur $($env:PROCESSOR_ARCHITECTURE) tidak didukung. PhantomSkill Windows hanya x64."
+    throw "Architecture $($env:PROCESSOR_ARCHITECTURE) is not supported. PhantomSkill on Windows is x64 only."
 }
 
 $InstallDir = $env:PHANTOMSKILL_INSTALL_DIR
@@ -28,7 +28,7 @@ if ($env:PHANTOMSKILL_RELEASE_BASE_URL) {
     $Base = $env:PHANTOMSKILL_RELEASE_BASE_URL.TrimEnd("/")
 } elseif ($env:PHANTOMSKILL_VERSION) {
     if ($env:PHANTOMSKILL_VERSION -notmatch '^[A-Za-z0-9._-]+$') {
-        throw "PHANTOMSKILL_VERSION tidak valid: $($env:PHANTOMSKILL_VERSION)"
+        throw "PHANTOMSKILL_VERSION is invalid: $($env:PHANTOMSKILL_VERSION)"
     }
     $Base = "https://github.com/$Repo/releases/download/$($env:PHANTOMSKILL_VERSION)"
 } else {
@@ -38,70 +38,71 @@ if ($env:PHANTOMSKILL_RELEASE_BASE_URL) {
 $Tmp = Join-Path ([IO.Path]::GetTempPath()) ("phantomskill-install-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $Tmp | Out-Null
 try {
-    Write-Host "PhantomSkill: target $Target, tujuan $InstallDir"
-    Write-Host "Mengunduh manifest dari $Base/manifest.json"
+    Write-Host "PhantomSkill: target $Target, destination $InstallDir"
+    Write-Host "Downloading manifest from $Base/manifest.json"
     $ManifestPath = Join-Path $Tmp "manifest.json"
     Invoke-WebRequest -Uri "$Base/manifest.json" -OutFile $ManifestPath -MaximumRedirection 5
     $Manifest = Get-Content $ManifestPath -Raw | ConvertFrom-Json
     $Entry = @($Manifest.packages | Where-Object { $_.name -eq "phantomskill" -and $_.target -eq $Target })
     if ($Entry.Count -ne 1) {
-        throw "manifest tidak punya tepat satu paket phantomskill untuk $Target; berhenti."
+        throw "manifest does not have exactly one phantomskill package for $Target; stopping."
     }
     $File = $Entry[0].file
     $Sha = $Entry[0].sha256
     if ($File -ne "phantomskill-$Target.zip") {
-        throw "nama file binary di manifest tidak terduga: $File; berhenti."
+        throw "unexpected binary file name in manifest: $File; stopping."
     }
     if ($Sha -notmatch '^[0-9a-fA-F]{64}$') {
-        throw "sha256 di manifest tidak valid; berhenti."
+        throw "sha256 in manifest is invalid; stopping."
     }
 
-    Write-Host "Mengunduh $File"
+    Write-Host "Downloading $File"
     $ZipPath = Join-Path $Tmp $File
     Invoke-WebRequest -Uri "$Base/$File" -OutFile $ZipPath -MaximumRedirection 5
 
-    # Verifikasi SEBELUM ekstrak/menjalankan apa pun.
+    # Verify BEFORE extracting/running anything.
     $Actual = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($Actual -ne $Sha.ToLowerInvariant()) {
-        throw "checksum tidak cocok untuk ${File}: manifest $Sha, file $Actual - berhenti, tidak diekstrak."
+        throw "checksum mismatch for ${File}: manifest $Sha, file $Actual - stopping, not extracted."
     }
-    Write-Host "Checksum cocok: $Sha"
+    Write-Host "Checksum matches: $Sha"
 
     $ExtractDir = Join-Path $Tmp "extract"
     Expand-Archive -Path $ZipPath -DestinationPath $ExtractDir -Force
     $Exe = Join-Path $ExtractDir "phantomskill.exe"
     if (-not (Test-Path $Exe)) {
-        throw "paket binary tidak berisi phantomskill.exe; berhenti."
+        throw "binary package contains no phantomskill.exe; stopping."
     }
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     $Dest = Join-Path $InstallDir "phantomskill.exe"
     $DestTmp = Join-Path $InstallDir ".phantomskill.tmp.exe"
     Copy-Item $Exe $DestTmp -Force
     Move-Item $DestTmp $Dest -Force
-    Write-Host "Terpasang: $Dest"
-    try { & $Dest --version } catch { Write-Host "Peringatan: --version gagal: $_" }
+    Write-Host "Installed: $Dest"
+    try { & $Dest --version } catch { Write-Host "Warning: --version failed: $_" }
 
     $PathParts = $env:Path -split ";"
     if ($PathParts -notcontains $InstallDir) {
-        Write-Host "Catatan: $InstallDir belum ada di PATH. Tambahkan sendiri (installer tidak mengedit registry):"
+        Write-Host "Note: $InstallDir is not on PATH yet. Add it yourself (the installer does not edit the registry):"
         Write-Host "  [Environment]::SetEnvironmentVariable('Path', `"$InstallDir;`$env:Path`", 'User')"
     }
 
     if ($env:PHANTOMSKILL_NO_INIT -eq "1") {
-        Write-Host "PHANTOMSKILL_NO_INIT=1: init dilewati. Jalankan sendiri:"
+        Write-Host "PHANTOMSKILL_NO_INIT=1: init skipped. Run it yourself:"
         Write-Host "  $Dest init --profile developer"
     } else {
-        Write-Host "Menjalankan init (unduh scanner+model+baselines, SHA-256 terverifikasi)..."
+        Write-Host "Running init (download scanner+model+baselines, SHA-256 verified)..."
         & $Dest init --yes --profile developer
-        if ($LASTEXITCODE -ne 0) { throw "phantomskill init gagal (exit $LASTEXITCODE)." }
+        if ($LASTEXITCODE -ne 0) { throw "phantomskill init failed (exit $LASTEXITCODE)." }
     }
 
     Write-Host ""
-    Write-Host "Langkah berikut (installer tidak menjalankan sync sendiri):"
-    Write-Host "  phantomskill sync    # clone + pindai repo starter, belasan menit pertama kali"
-    Write-Host "  phantomskill index"
-    Write-Host "  phantomskill doctor"
-    Write-Host "Registrasi MCP: command `"$Dest`", args [`"mcp`", `"serve`"]."
+    Write-Host "Installed size: about 350 MB total (binary + scanner/model/baselines data)."
+    Write-Host "Next steps (the installer does not run sync itself; absolute paths, because the install dir may not be on PATH yet):"
+    Write-Host "  $Dest sync    # clone + scan starter repos, a dozen-plus minutes the first time"
+    Write-Host "  $Dest index"
+    Write-Host "  $Dest doctor"
+    Write-Host "MCP registration: command `"$Dest`", args [`"mcp`", `"serve`"]."
 } finally {
     Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
 }

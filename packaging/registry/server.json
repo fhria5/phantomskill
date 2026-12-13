@@ -1,0 +1,49 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.fhria5/phantomskill",
+  "title": "PhantomSkill",
+  "description": "Local skill router: security-scans agent skills, loads only matches via MCP.",
+  "repository": {
+    "url": "https://github.com/fhria5/phantomskill",
+    "source": "github"
+  },
+  "version": "0.2.2",
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/fhria5/phantomskill/releases/download/v0.2.2/phantomskill-linux-x64.mcpb",
+      "version": "0.2.2",
+      "fileSha256": "<64-hex-lowercase-of-uploaded-file>",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/fhria5/phantomskill/releases/download/v0.2.2/phantomskill-linux-arm64.mcpb",
+      "version": "0.2.2",
+      "fileSha256": "<64-hex-lowercase-of-uploaded-file>",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/fhria5/phantomskill/releases/download/v0.2.2/phantomskill-macos-arm64.mcpb",
+      "version": "0.2.2",
+      "fileSha256": "<64-hex-lowercase-of-uploaded-file>",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/fhria5/phantomskill/releases/download/v0.2.2/phantomskill-windows-x64.mcpb",
+      "version": "0.2.2",
+      "fileSha256": "<64-hex-lowercase-of-uploaded-file>",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

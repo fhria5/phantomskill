@@ -47,11 +47,9 @@ developer`. Do not pipe it blindly (`curl | sh`) on the user's behalf
 without showing the script first; the manual path below is always
 available. `PHANTOMSKILL_NO_INIT=1` installs only the binary.
 
-**Homebrew / Cargo (from v0.2.0, only if the user asks for them):**
-`brew tap fhria5/tap && brew install phantomskill` (macOS Apple
-Silicon / Linuxbrew) or `cargo install phantomskill-cli`. Both install
-only the binary; step 4 (`phantomskill init`) is still required and
-downloads the scanner/model bundles with SHA-256 verification.
+**Homebrew / Cargo: not available yet.** The tap and the crates.io
+publish have not happened; do not send the user to either. Use the
+installer or the manual path.
 
 **Manual:** from the latest release on the project's GitHub Releases
 page, download into a folder the user approves:
@@ -61,9 +59,9 @@ page, download into a folder the user approves:
 
 The scanner, model, and baselines packages are downloaded by `init`
 itself in step 4; you do not need to fetch them separately unless the
-user wants the fully offline path. Total first download was about
-59-79 MB in v0.1.3 (`.tar.xz` era); package format is now `.tar.gz`
-(Unix) / `.zip` (Windows), so read sizes from `manifest.json`.
+user wants the fully offline path. Total first download is about
+71-96 MB in v0.2.1 (`.tar.gz` on Unix, `.zip` on Windows); read exact
+sizes from `manifest.json`.
 
 ### 3. Verify and extract the binary (manual path)
 
@@ -167,7 +165,7 @@ or `.mcp.json`. Cursor: `.muse/mcp.json`. OpenCode: `opencode.json`
 Run one example task and show the user the result:
 
 ```bash
-phantomskill route "Build a landing page for a coffee shop"
+phantomskill route "Design and build a landing page for a coffee shop"
 ```
 
 Note: without baselines this smoke test may return `no_match` because

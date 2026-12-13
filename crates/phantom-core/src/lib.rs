@@ -191,42 +191,42 @@ impl Config {
         }
         let text = fs::read_to_string(path)?;
         let cfg: Config = toml::from_str(&text)
-            .map_err(|e| format!("config {} tidak valid: {e}", path.display()))?;
+            .map_err(|e| format!("config {} is invalid: {e}", path.display()))?;
         cfg.validate()?;
         Ok(cfg)
     }
     pub fn validate(&self) -> Result<()> {
         if self.security.scanner != "skillspector" {
-            return Err("security.scanner wajib \"skillspector\"; pemindai tidak bisa dimatikan/diganti di MVP".into());
+            return Err("security.scanner must be \"skillspector\"; the scanner cannot be disabled/replaced in the MVP".into());
         }
         if !self.security.phantom_rules {
-            return Err("security.phantom_rules tidak bisa dimatikan".into());
+            return Err("security.phantom_rules cannot be disabled".into());
         }
         if self.security.scan_mode != "no-llm" {
-            return Err("security.scan_mode wajib \"no-llm\" di MVP".into());
+            return Err("security.scan_mode must be \"no-llm\" in the MVP".into());
         }
         if self.routing.max_skills == 0 || self.routing.max_skills > 3 {
-            return Err("routing.max_skills harus 1..=3 di MVP".into());
+            return Err("routing.max_skills must be 1..=3 in the MVP".into());
         }
         if self.security.scan_workers > 32 {
-            return Err("security.scan_workers harus 0 (otomatis) atau 1..=32".into());
+            return Err("security.scan_workers must be 0 (automatic) or 1..=32".into());
         }
         if !(16..=1024).contains(&self.update.max_package_mb) {
-            return Err("update.max_package_mb harus 16..=1024".into());
+            return Err("update.max_package_mb must be 16..=1024".into());
         }
         if self.update.release_channel != "stable" {
-            return Err("update.release_channel hanya \"stable\" yang didukung".into());
+            return Err("only update.release_channel \"stable\" is supported".into());
         }
         if self.learning.attribution_window_mins > 1440 {
-            return Err("learning.attribution_window_mins harus 0..=1440".into());
+            return Err("learning.attribution_window_mins must be 0..=1440".into());
         }
         for (skill_id, entries) in &self.routing.negative {
             if skill_id.trim().is_empty() {
-                return Err("routing.negative: skill_id tidak boleh kosong".into());
+                return Err("routing.negative: skill_id must not be empty".into());
             }
             if entries.len() > 16 {
                 return Err(format!(
-                    "routing.negative[{skill_id:?}] maks 16 entri, bukan {}",
+                    "routing.negative[{skill_id:?}] allows at most 16 entries, not {}",
                     entries.len()
                 )
                 .into());
@@ -234,7 +234,7 @@ impl Config {
             for e in entries {
                 if e.trim().is_empty() || e.chars().count() > 40 {
                     return Err(format!(
-                        "routing.negative[{skill_id:?}] entri harus 1..=40 char: {e:?}"
+                        "routing.negative[{skill_id:?}] entries must be 1..=40 chars: {e:?}"
                     )
                     .into());
                 }
@@ -247,13 +247,15 @@ impl Config {
         let mut w = Vec::new();
         if self.security.pass_max_risk > 20 {
             w.push(format!(
-                "pass_max_risk={} di atas pita LOW (20)",
+                "pass_max_risk={} is above the LOW band (20)",
                 self.security.pass_max_risk
             ));
         }
         for r in DEFAULT_HARD_RULES {
             if !self.security.hard_block_rules.iter().any(|x| x == r) {
-                w.push(format!("hard_block_rules kehilangan rule keras bawaan {r}"));
+                w.push(format!(
+                    "hard_block_rules is missing built-in hard rule {r}"
+                ));
             }
         }
         if !self
@@ -262,10 +264,10 @@ impl Config {
             .iter()
             .any(|x| x == "Prompt Injection")
         {
-            w.push("hard_block_categories kehilangan \"Prompt Injection\"".into());
+            w.push("hard_block_categories is missing \"Prompt Injection\"".into());
         }
         if self.security.osv_lookup {
-            w.push("osv_lookup=true: nama dependensi dikirim ke OSV.dev saat pindai".into());
+            w.push("osv_lookup=true: dependency names are sent to OSV.dev during scans".into());
         }
         w
     }
@@ -300,14 +302,14 @@ pub fn effective_scan_workers_with(
 ) -> Result<usize> {
     if let Some(n) = flag {
         if !(1..=32).contains(&n) {
-            return Err(format!("--concurrency harus 1..=32, bukan {n}").into());
+            return Err(format!("--concurrency must be 1..=32, not {n}").into());
         }
         return Ok(n);
     }
     if cfg_workers != 0 {
         if cfg_workers > 32 {
             return Err(format!(
-                "security.scan_workers harus 0 (otomatis) atau 1..=32, bukan {cfg_workers}"
+                "security.scan_workers must be 0 (automatic) or 1..=32, not {cfg_workers}"
             )
             .into());
         }
@@ -347,13 +349,51 @@ pub fn resolve_data_dir(flag: Option<&Path>) -> PathBuf {
     PathBuf::from(home).join(".local/share/phantomskill")
 }
 
+/// Kanonikalisasi path yang mungkin belum ada: komponen symlink pada
+/// leluhur yang sudah ada diselesaikan, sisa path ditempel apa adanya.
+/// Pemindai eksternal menolak input yang parent-nya symlink, jadi path
+/// data/skill yang sah lewat symlink harus dikirim dalam bentuk nyata.
+pub fn canonicalize_lenient(path: &Path) -> PathBuf {
+    if let Ok(p) = path.canonicalize() {
+        return p;
+    }
+    let mut ancestor = path;
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    while let Some(parent) = ancestor.parent() {
+        if let Some(name) = ancestor.file_name() {
+            rest.push(name.to_os_string());
+        }
+        ancestor = parent;
+        let probe = if ancestor.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            ancestor
+        };
+        if let Ok(mut base) = probe.canonicalize() {
+            for part in rest.iter().rev() {
+                base.push(part);
+            }
+            return base;
+        }
+        if ancestor.as_os_str().is_empty() {
+            break;
+        }
+    }
+    path.to_path_buf()
+}
+
 #[derive(Debug, Clone)]
 pub struct Layout {
     pub root: PathBuf,
 }
 impl Layout {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        // Selesaikan symlink data-dir sejak awal: semua path turunan
+        // (staging skill, baseline, laporan, osv) lalu bebas symlink
+        // parent, yang ditolak pemindai eksternal.
+        Self {
+            root: canonicalize_lenient(&root),
+        }
     }
     pub fn db(&self) -> PathBuf {
         self.root.join("phantomskill.db")
@@ -409,6 +449,26 @@ impl Layout {
             fs::create_dir_all(&d)?;
         }
         Ok(())
+    }
+}
+
+/// Petunjuk ruang disk untuk galat ENOSPC (errno 28 / "No space left"),
+/// supaya kegagalan init/unduh tidak tampil sebagai galat generik.
+pub fn disk_space_hint(message: &str) -> Option<&'static str> {
+    let lower = message.to_lowercase();
+    if lower.contains("no space left")
+        || lower.contains("os error 28")
+        || lower.contains("error 28")
+        || lower.contains("disk full")
+        || lower.contains("not enough space")
+    {
+        Some(
+            "this looks like a full disk (ENOSPC): PhantomSkill needs about \
+             350 MB installed (binary + ~320 MB scanner/model/baselines data); \
+             free up disk space and re-run",
+        )
+    } else {
+        None
     }
 }
 
@@ -611,6 +671,33 @@ mod tests {
         let mut c = Config::default();
         c.security.scan_workers = 4;
         assert!(c.validate().is_ok());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn layout_resolves_symlinked_data_dir() {
+        let base = std::env::temp_dir().join(format!("phantom-core-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let real = base.join("real");
+        fs::create_dir_all(&real).unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        // Data-dir yang sudah ada lewat symlink -> path nyata.
+        let layout = Layout::new(link.clone());
+        assert_eq!(layout.root, real.canonicalize().unwrap());
+        // Belum ada di bawah parent symlink -> leluhur diselesaikan.
+        let layout = Layout::new(link.join("data"));
+        assert_eq!(layout.root, real.canonicalize().unwrap().join("data"));
+        assert_eq!(
+            canonicalize_lenient(&link.join("staging/skill")),
+            real.canonicalize().unwrap().join("staging/skill")
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn disk_space_hint_enospc() {
+        assert!(disk_space_hint("No space left on device (os error 28)").is_some());
+        assert!(disk_space_hint("write failed: error 28").is_some());
+        assert!(disk_space_hint("permission denied").is_none());
     }
     #[test]
     fn slug_and_repo_slug() {

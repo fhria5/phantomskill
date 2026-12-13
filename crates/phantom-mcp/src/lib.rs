@@ -40,9 +40,9 @@ struct RouteParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct LoadParams {
-    /// 1-3 skill ids from phantomskill_route/search.
+    /// 1-3 skill ids from phantom_route/search.
     skill_ids: Vec<String>,
-    /// Optional route_id from phantomskill_route (local feedback attribution).
+    /// Optional route_id from phantom_route (local feedback attribution).
     #[serde(default)]
     #[schemars(extend("type" = "string"))]
     route_id: Option<String>,
@@ -72,6 +72,38 @@ fn tool_error(msg: String) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(msg)])
 }
 
+/// Hasil `phantom_load`: entri error per skill (karantina/tak dikenal/
+/// hash beda) menjadikan hasil error MCP (isError), bukan sukses
+/// "loaded skills ~0 tokens". Konten skill yang memang lolos tetap
+/// disertakan sebagai structuredContent; konten terblokir tidak pernah ada.
+fn load_result(data: Value) -> CallToolResult {
+    let errors: Vec<String> = data["skills"]
+        .as_array()
+        .map(|skills| {
+            skills
+                .iter()
+                .filter_map(|s| {
+                    s.get("error")
+                        .and_then(|e| e.as_str())
+                        .map(|e| format!("{}: {e}", s["id"].as_str().unwrap_or("?")))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if errors.is_empty() {
+        let total = data["total_est_tokens"].as_u64().unwrap_or(0);
+        structured(format!("loaded skills, ~{total} tokens"), data)
+    } else {
+        let mut result = tool_error(format!(
+            "load blocked for {} skill(s): {}",
+            errors.len(),
+            errors.join("; ")
+        ));
+        result.structured_content = Some(data);
+        result
+    }
+}
+
 #[derive(Clone)]
 pub struct PhantomServer {
     service: Arc<PhantomService>,
@@ -90,7 +122,7 @@ impl PhantomServer {
     #[tool(
         description = "Route a task to best approved skills (metadata only). Returns route_id; call first, then phantom_load chosen ids with that route_id."
     )]
-    async fn phantomskill_route(
+    async fn phantom_route(
         &self,
         Parameters(p): Parameters<RouteParams>,
     ) -> Result<CallToolResult, McpError> {
@@ -141,7 +173,7 @@ impl PhantomServer {
     }
 
     #[tool(
-        description = "Load full content of 1-3 skills chosen via phantomskill_route, within token budget. Pass route_id from phantomskill_route when available."
+        description = "Load full content of 1-3 skills chosen via phantom_route, within token budget. Pass route_id from phantom_route when available."
     )]
     async fn phantom_load(
         &self,
@@ -160,10 +192,7 @@ impl PhantomServer {
         })
         .await;
         match out {
-            Ok(Ok(data)) => {
-                let total = data["total_est_tokens"].as_u64().unwrap_or(0);
-                Ok(structured(format!("loaded skills, ~{total} tokens"), data))
-            }
+            Ok(Ok(data)) => Ok(load_result(data)),
             Ok(Err(e)) => Ok(tool_error(format!("load failed: {e}"))),
             Err(e) => Ok(tool_error(format!("load failed: {e}"))),
         }
@@ -264,7 +293,7 @@ impl ServerHandler for PhantomServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("phantomskill", env!("CARGO_PKG_VERSION")))
-            .with_instructions("Call phantomskill_route first with the task, then phantom_load the chosen skill ids with the returned route_id. Only security-approved skills are returned.")
+            .with_instructions("Call phantom_route first with the task, then phantom_load the chosen skill ids with the returned route_id. Only security-approved skills are returned.")
     }
 
     fn list_tools(
@@ -295,9 +324,66 @@ impl ServerHandler for PhantomServer {
 
 /// Jalankan server MCP STDIO (dipanggil `phantomskill mcp serve`).
 pub async fn serve_stdio(service: Arc<PhantomService>) -> Result<(), Box<dyn std::error::Error>> {
-    eprintln!("[phantomskill] MCP STDIO server starting (log ke stderr)");
+    eprintln!("[phantomskill] MCP STDIO server starting (logs to stderr)");
     let server = PhantomServer::new(service);
     let running = server.serve(rmcp::transport::stdio()).await?;
     running.waiting().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_names_are_phantom_prefixed() {
+        // Nama tool terdaftar harus sama dengan README/dokumen.
+        let names: Vec<String> = PhantomServer::tool_router()
+            .list_all()
+            .iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        for want in [
+            "phantom_route",
+            "phantom_load",
+            "phantom_search",
+            "phantom_status",
+        ] {
+            assert!(names.iter().any(|n| n == want), "{names:?}");
+        }
+        assert!(
+            !names.iter().any(|n| n.contains("phantomskill_")),
+            "{names:?}"
+        );
+    }
+
+    #[test]
+    fn load_quarantined_is_mcp_error_without_content() {
+        let data = json!({
+            "skills": [{"id": "r/jahat",
+                        "error": "skill is quarantined and cannot be loaded"}],
+            "token_budget": 6000, "total_est_tokens": 0,
+        });
+        let result = load_result(data);
+        assert_eq!(result.is_error, Some(true));
+        let text = serde_json::to_string(&result).unwrap();
+        assert!(text.contains("quarantined"), "{text}");
+        assert!(!text.contains("loaded skills"), "{text}");
+        assert!(
+            result.structured_content.as_ref().unwrap()["skills"][0]
+                .get("content")
+                .is_none(),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn load_success_stays_success() {
+        let data = json!({
+            "skills": [{"id": "r/pdf", "content": "isi", "est_tokens": 3}],
+            "token_budget": 6000, "total_est_tokens": 3,
+        });
+        let result = load_result(data);
+        assert_eq!(result.is_error, Some(false));
+    }
 }

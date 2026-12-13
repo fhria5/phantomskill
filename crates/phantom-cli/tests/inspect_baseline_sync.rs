@@ -158,9 +158,9 @@ fn inspect_lolos_keras_lembut_parsial_tidak_ditemukan() {
     let out = run(&data, &scanner, &["inspect", &id]);
     assert_eq!(out.status.code(), Some(2));
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("Temuan keras"), "{text}");
-    assert!(text.contains("lokasi tidak dilaporkan pemindai"), "{text}");
-    assert!(text.contains("Panduan:"), "{text}");
+    assert!(text.contains("Hard findings"), "{text}");
+    assert!(text.contains("location not reported by scanner"), "{text}");
+    assert!(text.contains("Guidance:"), "{text}");
 
     // Cache berubah: peringatan + cuplikan ditahan.
     let cache_dir = PathBuf::from(v["cache"]["dir"].as_str().unwrap());
@@ -197,7 +197,7 @@ fn inspect_lolos_keras_lembut_parsial_tidak_ditemukan() {
     let (out, v) = inspect_json(&data, &scanner, "repo/hantu");
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(v["schema"], "inspect/1");
-    assert!(v["error"].as_str().unwrap().contains("tidak ditemukan"));
+    assert!(v["error"].as_str().unwrap().contains("not found"));
     let out = run(&data, &scanner, &["inspect", "repo/hantu"]);
     assert_eq!(out.status.code(), Some(1));
 }

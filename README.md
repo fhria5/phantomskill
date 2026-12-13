@@ -20,12 +20,11 @@ gate, across 47 English and Indonesian tasks:
   1,795 tokens of loaded skill content per task).
 - Skills that fail the security scan are never loaded: **0 leaks** in our
   quarantine-target tests.
-- First download was **59-79 MB** depending on platform in v0.1.3
-  (binary, scanner bundle, and embedding model, `.tar.xz` packages),
-  verified by SHA-256 before anything is extracted. Packages switch to
-  `.tar.gz` (Unix) / `.zip` (Windows) from the next release, so sizes
-  will differ; the release manifest is the source of truth, not this
-  paragraph.
+- First download is **71-96 MB** depending on platform in v0.2.1
+  (binary, scanner bundle, and embedding model; `.tar.gz` on Unix,
+  `.zip` on Windows), verified by SHA-256 before anything is
+  extracted. The release manifest is the source of truth for exact
+  sizes.
 
 These numbers come from one test corpus dominated by automation skills;
 your mileage will vary. Full reports are in `docs/`.
@@ -94,29 +93,9 @@ them. Supported: Linux x64/arm64, macOS Apple Silicon, Windows x64.
 macOS Gatekeeper / Windows SmartScreen may warn about the unsigned
 binary; that is expected for now.
 
-### Homebrew (macOS Apple Silicon, Linuxbrew, from v0.2.0)
-
-```bash
-brew tap fhria5/tap
-brew install phantomskill
-phantomskill init --profile developer
-```
-
-The formula installs only the binary from the GitHub Release (SHA-256
-from the release manifest); `init` then downloads and verifies the
-scanner and model bundles. Intel Macs are not supported.
-
-### Cargo (Rust developers, from v0.2.0)
-
-```bash
-cargo install phantomskill-cli
-phantomskill init --profile developer
-```
-
-`cargo install` also installs only the binary — `init` is still
-required once, same as above. The crates are published as
-`phantomskill-*` (`phantomskill-cli` provides the `phantomskill`
-binary).
+Homebrew and Cargo installs are planned but **not available yet** —
+the tap and the crates.io publish have not happened. Use the one-line
+installer, the agent path, or the manual path below.
 
 ### With your AI agent
 
@@ -144,7 +123,7 @@ phantomskill init --profile developer   # shows artifacts+sizes, asks [Y/n],
 phantomskill sync      # clone + security-scan the starter repositories
 phantomskill index     # build the routing index
 phantomskill doctor    # check scanner, model, database
-phantomskill route "Build a landing page for a coffee shop"
+phantomskill route "Design and build a landing page for a coffee shop"
 ```
 
 `init` without flags downloads from the latest official release after
