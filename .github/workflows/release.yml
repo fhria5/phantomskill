@@ -285,11 +285,15 @@ jobs:
               copies = sorted(root.glob(f"*/{name}"))
               if len(copies) != 4:
                   raise SystemExit(f"harap 4 salinan {name}, dapat {len(copies)}")
-              digests = {hashlib.sha256(c.read_bytes()).hexdigest() for c in copies}
-              if len(digests) != 1:
+              # Checkout Windows bisa CRLF; bandingkan isi ternormalisasi,
+              # aset yang diterbitkan salinan pertama (LF).
+              norm = {hashlib.sha256(c.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+                      for c in copies}
+              if len(norm) != 1:
                   raise SystemExit(f"{name} berbeda antar job target")
-              shutil.copyfile(copies[0], out / name)
-              installers.append((name, digests.pop()))
+              data = copies[0].read_bytes().replace(b"\r\n", b"\n")
+              (out / name).write_bytes(data)
+              installers.append((name, hashlib.sha256(data).hexdigest()))
           order = {"phantomskill": 0, "scanner": 1, "model": 2, "baselines": 3}
           packages.sort(key=lambda e: (e["target"] == "any", e["target"],
                                        order.get(e["name"], 9), e["name"]))
