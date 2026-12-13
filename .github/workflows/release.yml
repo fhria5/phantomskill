@@ -237,7 +237,7 @@ jobs:
       - name: Gabung dan verifikasi
         run: |
           python3 - <<'PY'
-          import hashlib, json, pathlib, shutil
+          import hashlib, io, json, pathlib, shutil, tarfile
           root, out = pathlib.Path("artifacts"), pathlib.Path("release-all")
           out.mkdir(exist_ok=True)
           manifests = sorted(root.glob("*/manifest.json"))
@@ -255,11 +255,21 @@ jobs:
                       raise SystemExit(f"checksum/ukuran tidak cocok: {e['file']}")
                   key = (e["name"], e["target"])
                   if key in seen:
-                      # Baselines target=any dibuat tiap job target; wajib identik.
-                      if seen[key] != e:
+                      # Baselines target=any dibuat tiap job target. Byte
+                      # gzip bisa beda antar OS/zlib; yang wajib sama
+                      # adalah isi tar (nama + byte tiap berkas).
+                      prev_e, prev_src = seen[key]
+                      if (prev_e["file"], prev_e["version"]) != (e["file"], e["version"]):
                           raise SystemExit(f"entri {key} berbeda antar job target")
+                      def contents(path):
+                          with tarfile.open(path, "r:gz") as tar:
+                              return {m.name: hashlib.sha256(
+                                  tar.extractfile(m).read()).hexdigest()
+                                  for m in tar.getmembers() if m.isfile()}
+                      if contents(prev_src) != contents(src):
+                          raise SystemExit(f"isi paket {key} berbeda antar job target")
                       continue
-                  seen[key] = e
+                  seen[key] = (e, src)
                   shutil.copyfile(src, out / e["file"])
                   packages.append(e)
           if len(packages) != 13:
