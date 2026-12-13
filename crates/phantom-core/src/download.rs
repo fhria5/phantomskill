@@ -16,6 +16,9 @@ use std::time::Duration;
 pub const ALLOWED_HOSTS: &[&str] = &[
     "github.com",
     "objects.githubusercontent.com",
+    // Host redirect aset rilis GitHub saat ini (terbukti 13 Des 2026;
+    // tanpa ini init online gagal di semua target).
+    "release-assets.githubusercontent.com",
     "api.github.com",
 ];
 pub const MAX_REDIRECTS: usize = 5;
@@ -316,6 +319,7 @@ mod tests {
         )
         .is_ok());
         assert!(validate_url("https://objects.githubusercontent.com/x").is_ok());
+        assert!(validate_url("https://release-assets.githubusercontent.com/x").is_ok());
         assert!(validate_url("https://api.github.com/x").is_ok());
         assert!(validate_url("https://evil.example.com/x").is_err());
         assert!(validate_url("http://github.com/x").is_err());
