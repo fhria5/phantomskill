@@ -173,7 +173,9 @@ def pack_tar_gz(src_dir, dest):
                     info.mtime = EPOCH
                     info.uid = info.gid = 0
                     info.uname = info.gname = ""
-                    info.mode = info.mode & 0o777
+                    # Mode dinormalkan: checkout Windows 0o666 vs Unix
+                    # 0o644 membuat paket baselines beda antar job.
+                    info.mode = 0o755 if (info.isdir() or info.mode & 0o111) else 0o644
                     if info.isdir() or info.issym() or info.islnk():
                         tar.addfile(info)
                     else:
