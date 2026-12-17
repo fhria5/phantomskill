@@ -13,7 +13,11 @@ pub mod target;
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, BoxError>;
 
-pub const GATE_VERSION: &str = "gate-1.1.1";
+/// Naik bila semantik verdict berubah supaya cache scan lama tidak
+/// dipakai ulang. gate-1.2.0: heuristik PH-CONCEAL/PH-CRED-EXFIL
+/// di-scope ke SKILL.md + executable/code (P1-B); hard rule/kategori
+/// SkillSpector tetap tanpa scope.
+pub const GATE_VERSION: &str = "gate-1.2.0";
 pub const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
