@@ -166,9 +166,26 @@ pub fn run_update_check(
     let (approved, quarantined, pending) = ctx.store.counts()?;
     let osv = ctx.osv_state();
     let any_update = components.iter().any(|c| c["status"] == "update_available");
+    // Status rilis keseluruhan: hanya up_to_date bila semua komponen
+    // terbukti up_to_date/newer; selain itu unknown/update_available.
+    let release_status = if !checked {
+        "unknown"
+    } else if any_update {
+        "update_available"
+    } else if components.iter().all(|c| {
+        matches!(
+            c["status"].as_str(),
+            Some("up_to_date" | "newer_than_release")
+        )
+    }) {
+        "up_to_date"
+    } else {
+        "unknown"
+    };
     let out = serde_json::json!({
         "schema": "update-check/1",
         "checked_release": checked,
+        "release_status": release_status,
         "release_tag": manifest.as_ref().and_then(|m| m.release_tag.clone()),
         "release_error": release_error,
         "target": target_name,
