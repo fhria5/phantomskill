@@ -325,6 +325,16 @@ pub fn phantom_rules_scan(skill_dir: &Path) -> Vec<Finding> {
 
 /// Baseline kurasi tidak boleh menekan rule/kategori keras. Ditolak = fail-closed.
 pub fn validate_baseline(content: &str, cfg: &SecurityConfig) -> Result<()> {
+    // Escape YAML double-quoted ("\u0031", "\x31") dan !!binary bisa
+    // menyembunyikan teks rule/kategori keras dari pemeriksaan teks di
+    // bawah, padahal parser YAML pemindai men-decode-nya. Baseline kurasi
+    // tidak membutuhkannya; tolak fail-closed.
+    let lower = content.to_lowercase();
+    if lower.contains("\\u") || lower.contains("\\x") || lower.contains("!!binary") {
+        return Err(
+            "baseline rejected: YAML escapes/binary scalars can hide hard rules".into(),
+        );
+    }
     let upper = content.to_uppercase();
     if PHANTOM_HARD_RULES.iter().any(|r| upper.contains(r)) {
         return Err("baseline rejected: PhantomSkill rules cannot be baselined".into());
@@ -1571,6 +1581,41 @@ mod tests {
             validate_baseline("suppressions:\n  - rule: LP3\n    reason: ditinjau\n", &cfg).is_ok()
         );
         assert!(validate_baseline("rule: PH-CONCEAL\n", &cfg).is_err());
+    }
+    #[test]
+    fn baseline_cannot_suppress_any_hard_rule_or_category() {
+        let cfg = SecurityConfig::default();
+        // Setiap rule keras config, bentuk polos/terkutip/kecil.
+        for rule in &cfg.hard_block_rules {
+            for form in [
+                format!("rules:\n  - id: {rule}\n"),
+                format!("rules:\n  - id: \"{rule}\"\n"),
+                format!("rules:\n  - id: '{}'\n", rule.to_lowercase()),
+            ] {
+                assert!(validate_baseline(&form, &cfg).is_err(), "{form}");
+            }
+        }
+        // Rule PhantomSkill tidak pernah bisa di-baseline.
+        for rule in PHANTOM_HARD_RULES {
+            assert!(validate_baseline(&format!("rules:\n  - id: \"{rule}\"\n"), &cfg).is_err());
+            assert!(
+                validate_baseline(&format!("rules:\n  - id: {}\n", rule.to_lowercase()), &cfg)
+                    .is_err()
+            );
+        }
+        // Kategori keras, tidak peka huruf besar/kecil.
+        for cat in &cfg.hard_block_categories {
+            assert!(validate_baseline(&format!("category: {cat}\n"), &cfg).is_err());
+            assert!(
+                validate_baseline(&format!("category: {}\n", cat.to_lowercase()), &cfg).is_err()
+            );
+        }
+        // Escape YAML yang men-decode jadi rule/kategori keras ditolak.
+        assert!(validate_baseline("rules:\n  - id: \"P\\u0031\"\n", &cfg).is_err());
+        assert!(validate_baseline("rules:\n  - id: \"P\\x31\"\n", &cfg).is_err());
+        assert!(validate_baseline("x: !!binary UDE=\n", &cfg).is_err());
+        // Rule non-keras tetap boleh (SC1 dipakai baseline kurasi starter).
+        assert!(validate_baseline("rules:\n  - id: \"SC1\"\n", &cfg).is_ok());
     }
     fn partial_report(reason: &str, path: &str) -> serde_json::Value {
         serde_json::json!({
