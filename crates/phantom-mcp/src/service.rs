@@ -74,6 +74,59 @@ impl PhantomService {
         self.config.embedding.enabled && model_present(&self.layout.models())
     }
 
+    /// fully_verified per skill dari data nyata tersimpan (P1-E):
+    /// pindai terakhir untuk content_hash saat ini berverdict pass DAN
+    /// osv_mode saat pindai "online", atau "local-snapshot" dengan
+    /// snapshot yang masih segar sekarang. Umur snapshot saat pindai
+    /// tidak tersimpan di DB, jadi kesegaran snapshot dinilai saat ini
+    /// (sama seperti inspect); osv_mode "local-fallback"
+    /// (vuln_check=not_run) dan pindai hilang/basi tidak pernah
+    /// fully_verified.
+    fn skill_fully_verified(
+        &self,
+        skill: &phantomskill_store::Skill,
+        latest: &std::collections::BTreeMap<String, (String, String, String)>,
+    ) -> bool {
+        let Some((hash, verdict, osv_mode)) = latest.get(&skill.id) else {
+            return false;
+        };
+        if hash != &skill.content_hash || verdict != "pass" {
+            return false;
+        }
+        match osv_mode.as_str() {
+            "online" => true,
+            "local-snapshot" => phantomskill_core::osv::osv_state(
+                &self.layout.osv(),
+                false,
+                self.config.security.osv_max_age_days,
+            )
+            .check
+            .fully_verified(),
+            _ => false,
+        }
+    }
+
+    /// Kebijakan routable (P1-E). Default (require_fully_verified=false):
+    /// perilaku lama — approved routable walau vuln_check=not_run.
+    /// Bila policy on: approved harus fully_verified. Skill karantina
+    /// dengan override manusia aktif tetap routable di kedua mode:
+    /// override adalah keputusan manusia eksplisit beralasan dan
+    /// audit-logged yang memang mengesampingkan gerbang; policy ini
+    /// tidak membatalkannya diam-diam (tetap ditandai overridden).
+    fn routable(
+        &self,
+        skill: &phantomskill_store::Skill,
+        latest: &std::collections::BTreeMap<String, (String, String, String)>,
+    ) -> bool {
+        if skill.status == "quarantined" && skill.overridden {
+            return true;
+        }
+        if skill.status != "approved" {
+            return false;
+        }
+        !self.config.security.require_fully_verified || self.skill_fully_verified(skill, latest)
+    }
+
     fn approved_candidates(&self) -> Result<Vec<Candidate>> {
         let store = self.store.lock().unwrap();
         let repos: std::collections::BTreeMap<i64, (String, String)> = store
@@ -87,10 +140,10 @@ impl PhantomService {
         let all_negative = store.all_skill_negative_triggers()?;
         let all_embeddings = store.all_embeddings(MODEL_NAME)?;
         let all_risk = store.all_latest_scan_risk()?;
+        let all_verification = store.all_latest_scan_verification()?;
         let mut out = Vec::new();
         for s in store.list_skills(None, None)? {
-            let routable = s.status == "approved" || (s.status == "quarantined" && s.overridden);
-            if !routable {
+            if !self.routable(&s, &all_verification) {
                 continue;
             }
             let (slug, url) = repos.get(&s.repo_id).cloned().unwrap_or_default();
@@ -449,11 +502,19 @@ impl PhantomService {
                     }
                 }
             };
-            let routable =
-                skill.status == "approved" || (skill.status == "quarantined" && skill.overridden);
-            if !routable {
-                skills.push(serde_json::json!({"id": id,
-                    "error": "skill is quarantined and cannot be loaded"}));
+            let latest = {
+                let store = self.store.lock().unwrap();
+                store.all_latest_scan_verification()?
+            };
+            if !self.routable(&skill, &latest) {
+                let error = if skill.status == "approved"
+                    && self.config.security.require_fully_verified
+                {
+                    "skill is approved but not fully_verified (vuln_check was not online/fresh-snapshot at scan time) and security.require_fully_verified=true; refresh the OSV snapshot or enable osv_lookup and re-sync, or set require_fully_verified=false"
+                } else {
+                    "skill is quarantined and cannot be loaded"
+                };
+                skills.push(serde_json::json!({"id": id, "error": error}));
                 continue;
             }
             let dir = self
@@ -598,6 +659,7 @@ impl PhantomService {
             "token_budget": self.config.routing.token_budget,
             "max_skills": self.config.routing.max_skills,
             "repos": repos,
+            "require_fully_verified": self.config.security.require_fully_verified,
             "vuln_check": phantomskill_core::osv::osv_state(
                 &self.layout.osv(),
                 self.config.security.osv_lookup,
@@ -925,6 +987,136 @@ mod tests {
             assert!(c.negative_triggers.contains(&"spreadsheet".to_string()));
             assert!(c.negative_triggers.contains(&"excel".to_string()));
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn add_scan(svc: &PhantomService, id: &str, verdict: &str, osv_mode: &str) {
+        let hash = svc
+            .store
+            .lock()
+            .unwrap()
+            .get_skill(id)
+            .unwrap()
+            .unwrap()
+            .content_hash;
+        svc.store
+            .lock()
+            .unwrap()
+            .insert_scan(&phantomskill_store::ScanRecord {
+                skill_id: id.into(),
+                content_hash: hash,
+                scanner_version: "test".into(),
+                gate_version: phantomskill_core::GATE_VERSION.into(),
+                risk_score: Some(0),
+                severity: Some("LOW".into()),
+                recommendation: Some("SAFE".into()),
+                max_issue_severity: Some("NONE".into()),
+                analysis_completeness: Some("complete".into()),
+                osv_mode: osv_mode.into(),
+                baseline_id: None,
+                baseline_hash: None,
+                phantom_findings_json: "[]".into(),
+                findings_json: "[]".into(),
+                report_path: None,
+                duration_ms: Some(1),
+                scanned_at: String::new(),
+                verdict: verdict.into(),
+                verdict_reasons_json: "[]".into(),
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn require_fully_verified_policy_default_off_and_on() {
+        let (mut svc, dir) = tmp_service("fv");
+        // Approved tapi vuln_check=not_run (osv_mode local-fallback).
+        let pdf = add_skill(
+            &svc,
+            "pdf",
+            "Create edit merge split PDF documents",
+            "approved",
+        );
+        add_scan(&svc, &pdf, "pass", "local-fallback");
+        // Default: routable + loadable (perilaku lama dipertahankan).
+        assert!(!svc.config.security.require_fully_verified);
+        assert!(svc
+            .approved_candidates()
+            .unwrap()
+            .iter()
+            .any(|c| c.id == pdf));
+        assert!(
+            svc.load(std::slice::from_ref(&pdf), None, None).unwrap()["skills"][0]["content"]
+                .is_string()
+        );
+        // Policy on: tidak routable, load ditolak dengan alasan policy.
+        svc.config.security.require_fully_verified = true;
+        assert!(svc
+            .approved_candidates()
+            .unwrap()
+            .iter()
+            .all(|c| c.id != pdf));
+        let loaded = svc.load(std::slice::from_ref(&pdf), None, None).unwrap();
+        assert!(loaded["skills"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("require_fully_verified"));
+        assert!(loaded["skills"][0].get("content").is_none());
+        // Pindai ulang dengan vuln_check online: fully_verified, routable.
+        add_scan(&svc, &pdf, "pass", "online");
+        assert!(svc
+            .approved_candidates()
+            .unwrap()
+            .iter()
+            .any(|c| c.id == pdf));
+        assert!(
+            svc.load(std::slice::from_ref(&pdf), None, None).unwrap()["skills"][0]["content"]
+                .is_string()
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn human_override_still_routable_under_fully_verified_policy() {
+        let (mut svc, dir) = tmp_service("fv-override");
+        let bad = add_skill(
+            &svc,
+            "pdf",
+            "Create edit merge split PDF documents",
+            "quarantined",
+        );
+        add_scan(&svc, &bad, "quarantine", "local-fallback");
+        // Tanpa override: tidak routable di mode apa pun.
+        svc.config.security.require_fully_verified = true;
+        assert!(svc
+            .approved_candidates()
+            .unwrap()
+            .iter()
+            .all(|c| c.id != bad));
+        // Override manusia (reason + audit) mengesampingkan policy,
+        // tetap ditandai overridden.
+        let hash = svc
+            .store
+            .lock()
+            .unwrap()
+            .get_skill(&bad)
+            .unwrap()
+            .unwrap()
+            .content_hash;
+        svc.store
+            .lock()
+            .unwrap()
+            .add_override(&bad, &hash, "reviewed manually for test")
+            .unwrap();
+        let cands = svc.approved_candidates().unwrap();
+        let c = cands
+            .iter()
+            .find(|c| c.id == bad)
+            .expect("override routable");
+        assert!(c.overridden);
+        assert!(
+            svc.load(std::slice::from_ref(&bad), None, None).unwrap()["skills"][0]["content"]
+                .is_string()
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

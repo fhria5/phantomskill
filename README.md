@@ -73,7 +73,17 @@ OSV snapshot exists (the scanner's static fallback is not a CVE check),
 `security.osv_max_age_days`, default 30), or `online` only when you
 explicitly set `security.osv_lookup = true` (dependency names are then
 sent to OSV.dev). A skill is only `fully_verified` with a fresh snapshot
-or online lookup. Setting `security.osv_snapshot_refresh = true` makes
+or online lookup. By default a `pass` verdict is routable even when `vuln_check` is
+`not_run`. Set `security.require_fully_verified = true` in
+`config.toml` to require `fully_verified` for routing/loading:
+the latest scan for the skill's current content must have passed
+with `vuln_check` online or a fresh local snapshot (snapshot age at
+scan time is not stored, so snapshot freshness is evaluated when
+routing). Approved skills that are not `fully_verified` are then
+excluded from route/search and refused by load. A human quarantine
+override (mandatory reason, audit-logged) still applies under this
+policy and stays flagged `overridden` — the policy does not silently
+cancel an explicit human decision. Setting `security.osv_snapshot_refresh = true` makes
 sync download fresh OSV bulk snapshots when the local one is missing or
 stale; it is off by default and is the only other network use besides
 the repositories you sync and the one-time setup downloads.

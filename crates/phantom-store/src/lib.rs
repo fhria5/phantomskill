@@ -916,6 +916,30 @@ impl Store {
         }
         Ok(out)
     }
+    /// Pindai terakhir per skill untuk kebijakan fully_verified (P1-E):
+    /// skill_id -> (content_hash, verdict, osv_mode). Umur snapshot saat
+    /// pindai tidak tersimpan; hanya osv_mode yang nyata di DB.
+    pub fn all_latest_scan_verification(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, (String, String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT skill_id,content_hash,verdict,osv_mode FROM scan_reports ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = std::collections::BTreeMap::new();
+        for row in rows {
+            let (id, hash, verdict, osv_mode) = row?;
+            out.insert(id, (hash, verdict, osv_mode));
+        }
+        Ok(out)
+    }
     pub fn repo_slug_of(&self, repo_id: i64) -> Result<Option<String>> {
         Ok(self
             .conn

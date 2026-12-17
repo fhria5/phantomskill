@@ -93,6 +93,12 @@ pub struct SecurityConfig {
     pub scan_budget_secs: u64,
     /// Path executable bundle SkillSpector terdaftar (diisi init --scanner-path).
     pub scanner_path: Option<String>,
+    /// P1-E: bila true, routing/load hanya untuk skill fully_verified
+    /// (verdict pass + vuln_check online/snapshot segar saat pindai).
+    /// Default false = perilaku lama: verdict pass saja cukup routable,
+    /// termasuk vuln_check=not_run. Override manusia tetap berlaku
+    /// (keputusan eksplisit beralasan + audit, lihat README).
+    pub require_fully_verified: bool,
 }
 pub const DEFAULT_HARD_RULES: &[&str] = &["P1", "P2", "P3", "P4", "E2", "E3", "E4", "SC2", "SC6"];
 impl Default for SecurityConfig {
@@ -113,6 +119,7 @@ impl Default for SecurityConfig {
             scan_timeout_secs: 300,
             scan_budget_secs: 0,
             scanner_path: None,
+            require_fully_verified: false,
         }
     }
 }
@@ -652,6 +659,16 @@ mod tests {
         c.update.max_package_mb = 8;
         assert!(c.validate().is_err());
         assert_eq!(Config::default().update.max_package_mb, 256);
+    }
+    #[test]
+    fn require_fully_verified_defaults_off_and_parses() {
+        assert!(!Config::default().security.require_fully_verified);
+        let cfg: Config = toml::from_str("[security]\nrequire_fully_verified = true\n").unwrap();
+        assert!(cfg.security.require_fully_verified);
+        assert!(cfg.validate().is_ok());
+        // Config lama tanpa field ini tetap terparse (default false).
+        let cfg: Config = toml::from_str("[security]\nosv_lookup = false\n").unwrap();
+        assert!(!cfg.security.require_fully_verified);
     }
     #[test]
     fn scan_workers_precedence_and_clamp() {

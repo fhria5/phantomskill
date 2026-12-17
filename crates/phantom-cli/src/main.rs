@@ -1925,6 +1925,7 @@ fn run(cli: Cli) -> Result<i32> {
                 "osv_ecosystems": osv.ecosystems,
                 "osv_age_days": osv.age_days,
                 "osv_max_age_days": ctx.config.security.osv_max_age_days,
+                "require_fully_verified": ctx.config.security.require_fully_verified,
                 "scanner_age_days": scanner_age,
                 "model_age_days": model_age,
                 "skills_approved": approved, "skills_quarantined": quarantined,
@@ -1981,6 +1982,14 @@ fn run(cli: Cli) -> Result<i32> {
                 );
                 for w in &warnings {
                     println!("Config warning: {w}");
+                }
+                if ctx.config.security.require_fully_verified && !osv.check.fully_verified() {
+                    println!(
+                        "WARNING: security.require_fully_verified=true but vuln_check={}; \
+                         approved skills scanned without online/fresh-snapshot vuln data \
+                         will not route or load until re-scanned with fresh OSV data.",
+                        osv.check.label()
+                    );
                 }
                 if scanner_error_skills > 0 {
                     println!(
