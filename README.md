@@ -60,8 +60,9 @@ your mileage will vary. Full reports are in `docs/`.
    tools: `phantom_route`, `phantom_load`, `phantom_search`,
    `phantom_status`. After the first sync everything works offline.
 
-Honest limits: the scan is static analysis, so passing is not a guarantee
-of safety. Some legitimate skills will be quarantined — on our pinned
+Honest limits: the scan is static analysis (no LLM scan), so passing is not a guarantee
+of safety. See `docs/DECISIONS.md` for the threat model, blind spots,
+and open owner decisions. Some legitimate skills will be quarantined — on our pinned
 starter repositories the quarantine rate is 23.5% after installing the
 curated baselines (about half without them), mostly hard rules
 firing on skills that legitimately mention credentials or shell access;
