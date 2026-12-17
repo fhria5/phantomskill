@@ -120,6 +120,12 @@ def main():
         # on PATH yet) and state the installed size.
         assert f"{exe} sync" in result.stdout, result.stdout
         assert "350 MB" in result.stdout, result.stdout
+        # Parity sh/ps1: checksum verified before extract and the
+        # signature-absent warning is always printed (warning-only;
+        # signing is blocked pending the owner's identity decision).
+        assert "Checksum matches:" in result.stdout, result.stdout
+        assert "no cosign/SLSA signature is published" in result.stdout, result.stdout
+        assert "init skipped" in result.stdout, result.stdout
         if not WINDOWS:
             assert os.access(exe, os.X_OK), "binary is not executable"
 

@@ -188,3 +188,18 @@ themselves with `phantomskill override <skill_id> --reason "..."`.
   skill stays quarantined by design.
 - Sync is slow → it is scanning; let it finish. Do not disable the
   security gate to speed it up; there is no supported way to do that.
+
+
+## Installer verification (maintainers)
+
+`install.sh` and `install.ps1` must behave the same: download
+`manifest.json`, verify the binary package SHA-256 before extracting
+or running anything, stop on mismatch, print the warning that no
+cosign/SLSA signature is published or verified yet (signing is
+blocked pending the owner's identity decision; SHA-256 against the
+same-release manifest is the only integrity check), honor
+`PHANTOMSKILL_NO_INIT=1`, and never edit PATH/registry.
+`scripts/test-installer.py` exercises success, bad-checksum, and
+no-init cases against a local fixture; CI runs it on Linux, macOS,
+and Windows (the Windows job is what executes `install.ps1` —
+PowerShell results are never claimed from a Unix run).

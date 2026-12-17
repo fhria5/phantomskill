@@ -93,7 +93,8 @@ echo "Downloading $FILE"
 download "$BASE/$FILE" "$TMP/$FILE"
 
 # Verify BEFORE extracting/running anything.
-ACTUAL="$(sha256_of "$TMP/$FILE")"
+ACTUAL="$(sha256_of "$TMP/$FILE" | tr 'A-F' 'a-f')"
+SHA="$(printf '%s' "$SHA" | tr 'A-F' 'a-f')"
 if [ "$ACTUAL" != "$SHA" ]; then
   die "checksum mismatch for $FILE: manifest $SHA, file $ACTUAL — stopping, not extracted."
 fi
