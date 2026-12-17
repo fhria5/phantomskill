@@ -24,6 +24,7 @@ mod baseline_sync;
 mod init_download;
 mod inspect;
 mod progress;
+mod quarantine_report;
 
 use progress::{resolve_mode, Progress, ProgressChoice};
 
@@ -287,8 +288,19 @@ enum RepoAction {
 
 #[derive(Subcommand)]
 enum QuarantineAction {
-    /// List quarantined skills
-    List,
+    /// List quarantined skills with reasons/findings summary
+    List {
+        /// Also write the list as JSON to this file
+        #[arg(long)]
+        export: Option<PathBuf>,
+    },
+    /// Batch review report grouped by rule, with evidence locations
+    /// (read-only; never auto-overrides)
+    Report {
+        /// Also write the report as JSON to this file
+        #[arg(long)]
+        export: Option<PathBuf>,
+    },
     /// Show why one skill is quarantined
     Show {
         /// Skill id, e.g. anthropics-skills/pdf
@@ -1628,24 +1640,40 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Quarantine { action } => {
             let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
             match action {
-                QuarantineAction::List => {
-                    let skills = ctx.store.list_skills(Some("quarantined"), None)?;
+                QuarantineAction::List { export } => {
+                    let summaries = quarantine_report::quarantine_summaries(&ctx)?;
+                    if let Some(path) = &export {
+                        quarantine_report::export_json(
+                            path,
+                            &serde_json::Value::Array(summaries.clone()),
+                        )?;
+                    }
                     if json {
-                        print_json(&skills);
+                        print_json(&summaries);
                     } else {
-                        for s in &skills {
+                        quarantine_report::print_list_text(&summaries);
+                        if let Some(path) = &export {
                             println!(
-                                "{}{}",
-                                s.id,
-                                if s.overridden {
-                                    " (override active)"
-                                } else {
-                                    ""
-                                }
+                                "Exported {} skill(s) to {}",
+                                summaries.len(),
+                                path.display()
                             );
                         }
-                        if skills.is_empty() {
-                            println!("No quarantined skills.");
+                    }
+                    Ok(0)
+                }
+                QuarantineAction::Report { export } => {
+                    let summaries = quarantine_report::quarantine_summaries(&ctx)?;
+                    let report = quarantine_report::grouped_report(&summaries);
+                    if let Some(path) = &export {
+                        quarantine_report::export_json(path, &report)?;
+                    }
+                    if json {
+                        print_json(&report);
+                    } else {
+                        quarantine_report::print_report_text(&report);
+                        if let Some(path) = &export {
+                            println!("Exported report to {}", path.display());
                         }
                     }
                     Ok(0)

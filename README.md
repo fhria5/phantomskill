@@ -207,7 +207,8 @@ phantomskill init --profile developer   # download+verify scanner/model/baseline
 phantomskill repo add <github-url>      # add a skill repository
 phantomskill sync                       # fetch, scan, quarantine or approve
 phantomskill list                       # indexed skills and their status
-phantomskill quarantine list            # held skills and why
+phantomskill quarantine list            # held skills, reasons + findings summary (--json, --export <file>)
+phantomskill quarantine report          # batch review grouped by rule with evidence locations (--json, --export <file>)
 phantomskill inspect <skill_id>         # hard/non-hard findings, snippets, guidance
 phantomskill baseline sync              # install curated baselines (hash-checked)
 phantomskill override <skill_id> --reason "..."   # human override, audit-logged
