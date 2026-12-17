@@ -233,6 +233,8 @@ phantomskill index                      # rebuild routing index
 phantomskill route "<task>"             # test routing from the terminal
 phantomskill search "<keywords>"
 phantomskill doctor
+phantomskill update                     # local freshness only, no network
+phantomskill update --check             # query official release manifest once; never auto-updates
 phantomskill mcp serve                  # MCP STDIO server for your agent
 ```
 
@@ -246,7 +248,9 @@ Skills are instructions your agent will follow, so PhantomSkill treats
 them as untrusted until scanned. The gate is fail-closed: no scanner, no
 scan, no load. Scanner bundles and the embedding model are pinned and
 SHA-256-verified before extraction; a checksum mismatch stops setup.
-Skill content is hash-verified again before loading. Overrides are
+Release packages are SHA-256-verified against `manifest.json` from
+the same release; no cosign/SLSA signature is published or verified
+yet, and the installer and `init` say so. Skill content is hash-verified again before loading. Overrides are
 human-only, reason-required, audit-logged, and expire on content change.
 There is no telemetry and no phone-home; network use is limited to the
 repositories you sync, the one-time setup downloads, and — only if you

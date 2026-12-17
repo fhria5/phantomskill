@@ -66,6 +66,7 @@ try {
         throw "checksum mismatch for ${File}: manifest $Sha, file $Actual - stopping, not extracted."
     }
     Write-Host "Checksum matches: $Sha"
+    Write-Host "Warning: no cosign/SLSA signature is published or verified yet; integrity is SHA-256 against manifest.json from the same release only."
 
     $ExtractDir = Join-Path $Tmp "extract"
     Expand-Archive -Path $ZipPath -DestinationPath $ExtractDir -Force

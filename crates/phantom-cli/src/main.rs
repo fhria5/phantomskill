@@ -25,6 +25,7 @@ mod init_download;
 mod inspect;
 mod progress;
 mod quarantine_report;
+mod update_check;
 
 use progress::{resolve_mode, Progress, ProgressChoice};
 
@@ -222,6 +223,17 @@ enum Command {
     Learning {
         #[command(subcommand)]
         action: LearningAction,
+    },
+    /// Freshness of binary/scanner/model/baselines/corpus.
+    /// Without --check: local only, no network. With --check: query
+    /// the official release manifest once. Never auto-updates.
+    Update {
+        /// Explicitly check the official release manifest (network)
+        #[arg(long)]
+        check: bool,
+        /// Alternative manifest URL (HTTPS host allowlist; file:// for local testing)
+        #[arg(long)]
+        manifest_url: Option<String>,
     },
     /// MCP server (STDIO; called by MCP clients, not humans)
     Mcp {
@@ -2244,6 +2256,13 @@ fn run(cli: Cli) -> Result<i32> {
                     Ok(0)
                 }
             }
+        }
+        Command::Update {
+            check,
+            manifest_url,
+        } => {
+            let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
+            update_check::run_update_check(&ctx, check, manifest_url.as_deref(), json)
         }
         Command::Mcp { action } => match action {
             McpAction::Serve => {

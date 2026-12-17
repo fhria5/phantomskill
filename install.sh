@@ -98,6 +98,7 @@ if [ "$ACTUAL" != "$SHA" ]; then
   die "checksum mismatch for $FILE: manifest $SHA, file $ACTUAL — stopping, not extracted."
 fi
 echo "Checksum matches: $SHA"
+echo "Warning: no cosign/SLSA signature is published or verified yet; integrity is SHA-256 against manifest.json from the same release only."
 
 mkdir -p "$TMP/extract" "$INSTALL_DIR"
 tar -xzf "$TMP/$FILE" -C "$TMP/extract"

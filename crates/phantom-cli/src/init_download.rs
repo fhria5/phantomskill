@@ -293,6 +293,10 @@ pub fn run_init_download(ctx: &Ctx, opts: &InitDownloadOpts) -> Result<InitDownl
         total as f64 / 1_000_000.0
     );
     eprintln!(
+        "Warning: no cosign/SLSA signature is published or verified yet; \
+         integrity is SHA-256 against manifest.json from the same release only."
+    );
+    eprintln!(
         "Installed size: about 320 MB of data (scanner + model + baselines, \
          extracted) plus the phantomskill binary — make sure that much disk \
          space is free."
