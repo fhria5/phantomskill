@@ -48,7 +48,14 @@ your mileage will vary. Full reports are in `docs/`.
    and keyword matching, with an Indonesian-to-English bridge dictionary.
    At most 3 skills are loaded, inside a configurable token budget
    (default about 6,000 tokens). If nothing matches well enough, the
-   router says so instead of forcing a skill.
+   router says so instead of forcing a skill. Route results always
+   include an additive `top_candidates` list (top 3 with scores and
+   reasons) for transparency; `skills`/`status` keep their meaning.
+   If the best score is below the confidence threshold (default 0.55)
+   and that candidate has no keyword/trigger hit (embedding-only
+   similarity), the status is `no_match` instead of a weak suggestion;
+   weak candidates with a keyword/trigger hit are still returned as
+   `suggestions`.
 4. **MCP.** Your agent talks to PhantomSkill over MCP (STDIO) with four
    tools: `phantom_route`, `phantom_load`, `phantom_search`,
    `phantom_status`. After the first sync everything works offline.

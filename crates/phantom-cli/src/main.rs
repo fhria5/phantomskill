@@ -2090,6 +2090,15 @@ fn run(cli: Cli) -> Result<i32> {
                         s.id, s.score, s.confidence, s.est_tokens, s.reason
                     );
                 }
+                if out.skills.is_empty() && !out.top_candidates.is_empty() {
+                    println!("  closest candidates (not selected):");
+                    for s in &out.top_candidates {
+                        println!(
+                            "    {}  score {:.2} [{}] — {}",
+                            s.id, s.score, s.confidence, s.reason
+                        );
+                    }
+                }
                 for w in &out.withheld {
                     println!(
                         "  withheld: {} ({})",

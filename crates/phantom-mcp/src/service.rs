@@ -289,7 +289,7 @@ impl PhantomService {
         if !self.initialized() {
             return Ok(RouteOutcome {
                 route_id: None,
-                status: "not_initialized".into(), skills: Vec::new(), withheld: Vec::new(),
+                status: "not_initialized".into(), skills: Vec::new(), top_candidates: Vec::new(), withheld: Vec::new(),
                 total_est_tokens: 0,
                 token_budget: token_budget.unwrap_or(self.config.routing.token_budget),
                 embedding: "unavailable".into(),
@@ -671,6 +671,7 @@ pub fn route_json(out: &RouteOutcome) -> serde_json::Value {
         "route_id": out.route_id,
         "status": out.status,
         "skills": out.skills.iter().map(skill_json).collect::<Vec<_>>(),
+        "top_candidates": out.top_candidates.iter().map(skill_json).collect::<Vec<_>>(),
         "withheld": out.withheld,
         "total_est_tokens": out.total_est_tokens,
         "token_budget": out.token_budget,

@@ -73,6 +73,12 @@ pub struct RouteOutcome {
     pub route_id: Option<String>,
     pub status: String, // selected | suggestions | no_match
     pub skills: Vec<ScoredSkill>,
+    /// Aditif (P1-D): selalu 3 kandidat teratas (atau kurang bila
+    /// kandidat memang kurang) dengan skor+alasan, apa pun statusnya.
+    /// `skills`/`status` lama tidak berubah maknanya; pada no_match
+    /// top_candidates hanya transparansi skor, bukan pilihan untuk dimuat.
+    #[serde(default)]
+    pub top_candidates: Vec<ScoredSkill>,
     pub withheld: Vec<serde_json::Value>,
     pub total_est_tokens: usize,
     pub token_budget: usize,
@@ -442,11 +448,139 @@ fn id_en_lookup(tok: &str) -> Vec<&'static str> {
     out
 }
 
-/// Token tugas + padanan Inggris untuk kata Indonesia yang dikenal.
-pub fn expand_task_tokens(task: &str) -> BTreeSet<String> {
+/// Sinonim Inggris umum (P1-D): ekspansi query ringan supaya kata tugas
+/// yang berbeda dari kata tag/trigger/deskripsi skill tetap bertemu
+/// (deck->slides, excel->spreadsheet, debug->debugging). Kosakata
+/// teknis/kerja umum, bukan daftar jawaban korpus tertentu. Ekspansi
+/// hanya menambah token tugas; skor lapis dan ambang tidak berubah.
+const EN_SYN: &[(&str, &[&str])] = &[
+    ("deck", &["slides", "presentation"]),
+    ("slides", &["presentation", "deck"]),
+    ("presentation", &["slides", "pptx"]),
+    ("excel", &["spreadsheet"]),
+    ("spreadsheet", &["excel"]),
+    ("csv", &["spreadsheet"]),
+    ("tables", &["spreadsheet"]),
+    ("invoice", &["billing"]),
+    ("billing", &["invoice"]),
+    ("receipt", &["invoice"]),
+    ("payment", &["checkout"]),
+    ("checkout", &["payment", "pos"]),
+    ("debug", &["debugging"]),
+    ("debugging", &["debug"]),
+    ("bug", &["debugging", "error"]),
+    ("fix", &["debugging", "repair"]),
+    ("troubleshoot", &["debugging"]),
+    ("test", &["testing", "tests"]),
+    ("testing", &["test", "tests"]),
+    ("review", &["reviewing"]),
+    ("audit", &["inspect"]),
+    ("homepage", &["landing", "website"]),
+    ("website", &["web", "site"]),
+    ("site", &["website", "web"]),
+    ("landing", &["homepage", "website"]),
+    ("frontend", &["ui", "interface"]),
+    ("backend", &["server", "api"]),
+    ("api", &["integration"]),
+    ("image", &["picture", "photo"]),
+    ("picture", &["image", "photo"]),
+    ("photo", &["image", "picture"]),
+    ("poster", &["canvas"]),
+    ("animation", &["animated", "gif"]),
+    ("animated", &["animation", "gif"]),
+    ("brand", &["branding", "guidelines"]),
+    ("branding", &["brand", "logo"]),
+    ("theme", &["themes", "styling"]),
+    ("styling", &["theme", "css"]),
+    ("email", &["mail", "inbox"]),
+    ("mail", &["email", "inbox"]),
+    ("inbox", &["email", "message"]),
+    ("calendar", &["schedule", "agenda"]),
+    ("schedule", &["calendar", "scheduling"]),
+    ("meeting", &["calendar", "agenda"]),
+    ("database", &["sql", "schema"]),
+    ("sql", &["database", "query"]),
+    ("security", &["secure"]),
+    ("auth", &["authentication", "login"]),
+    ("deploy", &["deployment", "release"]),
+    ("deployment", &["deploy", "release"]),
+    ("chart", &["graph", "visualization"]),
+    ("graph", &["chart", "visualization"]),
+    ("analytics", &["analysis", "metrics"]),
+    ("extract", &["extraction", "parse"]),
+    ("scrape", &["scraping", "extract"]),
+    ("merge", &["combine", "join"]),
+    ("split", &["separate", "divide"]),
+    ("convert", &["conversion", "transform"]),
+    ("compress", &["reduce", "shrink"]),
+    ("translate", &["translation", "localize"]),
+    ("translation", &["translate", "language"]),
+    ("resume", &["cv"]),
+    ("cv", &["resume"]),
+    ("job", &["career", "hiring"]),
+    ("marketing", &["advertising"]),
+    ("campaign", &["marketing"]),
+    ("sales", &["selling"]),
+    ("customer", &["client", "customers"]),
+    ("client", &["customer", "clients"]),
+    ("shop", &["store", "retail"]),
+    ("store", &["shop", "retail"]),
+    ("mobile", &["phone"]),
+    ("phone", &["mobile"]),
+    ("automate", &["automation"]),
+    ("automation", &["automate"]),
+    ("plan", &["planning", "roadmap"]),
+    ("planning", &["plan", "roadmap"]),
+    ("roadmap", &["plan", "planning"]),
+    ("write", &["writing", "authoring"]),
+    ("writing", &["write", "draft"]),
+    ("summarize", &["summary"]),
+    ("summary", &["summarize"]),
+    ("document", &["documents"]),
+    ("search", &["lookup"]),
+    ("browser", &["web"]),
+    ("screenshot", &["capture", "screen"]),
+];
+
+fn en_synonyms(tok: &str) -> &'static [&'static str] {
+    for (word, syns) in EN_SYN {
+        if tok == *word {
+            return syns;
+        }
+    }
+    &[]
+}
+
+/// Token tugas + padanan Inggris untuk kata Indonesia yang dikenal +
+/// sinonim Inggris umum. Token hasil ekspansi ID juga diperluas
+/// sinonimnya (mis. tabel->spreadsheet->excel), dan sebaliknya token
+/// sinonim adalah token tugas biasa untuk lapis trigger/tag/keyword:
+/// inilah ekspansi trigger-tag-nya (tag "spreadsheet" bertemu tugas
+/// "excel" tanpa mengubah data skill).
+/// Token tugas + jembatan ID->EN saja, tanpa sinonim EN. Dipakai untuk
+/// negative triggers: sinonim tidak boleh menciptakan hit negatif yang
+/// tidak disebut user (tugas "invoice" saja bukan "invoice billing").
+pub fn expand_task_tokens_base(task: &str) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = tokenize(task).into_iter().collect();
     for tok in tokenize(task) {
         for e in id_en_lookup(&tok) {
+            out.insert(e.to_string());
+        }
+    }
+    out
+}
+
+pub fn expand_task_tokens(task: &str) -> BTreeSet<String> {
+    let mut out = expand_task_tokens_base(task);
+    for tok in tokenize(task) {
+        for e in en_synonyms(&tok) {
+            out.insert(e.to_string());
+        }
+    }
+    // Satu putaran lagi: sinonim dari token hasil jembatan ID->EN.
+    let expanded: Vec<String> = out.iter().cloned().collect();
+    for tok in expanded {
+        for e in en_synonyms(&tok) {
             out.insert(e.to_string());
         }
     }
@@ -591,7 +725,12 @@ struct LayerDetail {
     matched: Vec<String>,
 }
 
-fn layer_scores(task: &str, task_tokens: &BTreeSet<String>, c: &Candidate) -> LayerDetail {
+fn layer_scores(
+    task: &str,
+    task_tokens: &BTreeSet<String>,
+    base_tokens: &BTreeSet<String>,
+    c: &Candidate,
+) -> LayerDetail {
     let task_lower = task.to_lowercase();
     let mut matched: Vec<String> = Vec::new();
     // --- Trigger ---
@@ -635,9 +774,13 @@ fn layer_scores(task: &str, task_tokens: &BTreeSet<String>, c: &Candidate) -> La
             }
         }
     }
+    // Nama skill adalah identitas, bukan sinonim: tugas "excel" tidak
+    // sama dengan menyebut skill bernama "spreadsheet". Name-match
+    // hanya token base (jembatan ID tetap berlaku); tag/trigger/keyword
+    // di bawah memakai token ter-ekspansi sinonim.
     let ntoks = name_tokens(&c.name);
     if !ntoks.is_empty() {
-        let hit: Vec<&String> = ntoks.iter().filter(|x| task_tokens.contains(*x)).collect();
+        let hit: Vec<&String> = ntoks.iter().filter(|x| base_tokens.contains(*x)).collect();
         if !hit.is_empty() {
             let ratio = hit.len() as f64 / ntoks.len() as f64;
             trigger = trigger.max(0.45 + 0.55 * ratio);
@@ -813,13 +956,14 @@ pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) 
         _ => req.task.to_string(),
     };
     let task_tokens = expand_task_tokens(&task_text);
+    let negative_tokens = expand_task_tokens_base(&task_text);
     let embedding_available =
         req.task_embedding.is_some() && candidates.iter().any(|c| c.embedding.is_some());
 
     let mut scored: Vec<(ScoredSkill, Vec<String>)> = candidates
         .iter()
         .map(|c| {
-            let layers = layer_scores(&task_text, &task_tokens, c);
+            let layers = layer_scores(&task_text, &task_tokens, &negative_tokens, c);
             let emb = match (req.task_embedding, &c.embedding) {
                 (Some(t), Some(s)) => Some(calibrate_cosine(cosine(t, s))),
                 _ => None,
@@ -840,7 +984,7 @@ pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) 
             };
             // Penalti negative sesudah noisy-OR, sebelum ambang (§4.1).
             let (negative, negative_matched) =
-                negative_penalty(&task_text, &task_tokens, &c.negative_triggers);
+                negative_penalty(&task_text, &negative_tokens, &c.negative_triggers);
             score += negative;
             let (bonus, bonus_reason) = profile_bonus(req.profile, c);
             score += bonus;
@@ -907,17 +1051,44 @@ pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) 
             .then(a.0.id.cmp(&b.0.id))
     });
 
+    // Aditif: 3 teratas selalu dilaporkan dengan skor+alasan.
+    let top_candidates: Vec<ScoredSkill> = scored
+        .iter()
+        .take(3)
+        .map(|(s, _)| {
+            let mut s = s.clone();
+            s.confidence = if s.score >= cfg.confidence_threshold {
+                "high"
+            } else if s.score >= cfg.suggestion_threshold {
+                "medium"
+            } else {
+                "low"
+            }
+            .into();
+            s
+        })
+        .collect();
     let max_skills = req.max_skills.clamp(1, 3).min(cfg.max_skills.max(1));
     let top = scored.first().map(|s| s.0.score).unwrap_or(0.0);
     let second = scored.get(1).map(|s| s.0.score).unwrap_or(0.0);
     let confident = top >= 0.75 || (top >= cfg.confidence_threshold && top - second >= 0.08);
     let mut withheld: Vec<serde_json::Value> = Vec::new();
 
-    if candidates.is_empty() || top < cfg.suggestion_threshold {
+    // P1-D: skor terbaik di bawah ambang kepercayaan DAN tanpa hit
+    // keyword/trigger pada kandidat teratas (hanya embedding/riwayat/
+    // profil yang mengangkatnya) = no_match, bukan pilihan lemah.
+    // Saran lama 0,35-0,55 dengan hit keyword/trigger tetap suggestions.
+    let top_has_hit = scored
+        .first()
+        .map(|s| s.0.layers.trigger > 0.0 || s.0.layers.keyword > 0.0)
+        .unwrap_or(false);
+    let weak_without_hit = top < cfg.confidence_threshold && !top_has_hit;
+    if candidates.is_empty() || top < cfg.suggestion_threshold || weak_without_hit {
         return RouteOutcome {
             route_id: None,
             status: "no_match".into(),
             skills: Vec::new(),
+            top_candidates,
             withheld,
             total_est_tokens: 0,
             token_budget: budget,
@@ -929,6 +1100,8 @@ pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) 
             .into(),
             reason: if candidates.is_empty() {
                 "no scan-approved skills yet; run phantomskill sync".into()
+            } else if weak_without_hit && top >= cfg.suggestion_threshold {
+                "best candidate is below the confidence threshold with no keyword/trigger hit; work without a skill or search with phantom_search (top_candidates shows the closest scores)".into()
             } else {
                 "no scan-approved skill is relevant enough; work without a skill or search with phantom_search".into()
             },
@@ -950,6 +1123,7 @@ pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) 
             route_id: None,
             status: "suggestions".into(),
             skills,
+            top_candidates,
             withheld,
             total_est_tokens: total,
             token_budget: budget,
@@ -1006,6 +1180,7 @@ pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) 
         route_id: None,
         status: "selected".into(),
         skills: chosen,
+        top_candidates,
         withheld,
         total_est_tokens: total,
         token_budget: budget,
@@ -1022,12 +1197,13 @@ pub fn route(candidates: &[Candidate], cfg: &RoutingConfig, req: &RouteRequest) 
 /// Pencarian kata kunci (phantom_search): hanya metadata, skor keyword+trigger.
 pub fn search(candidates: &[Candidate], query: &str, limit: usize) -> Vec<ScoredSkill> {
     let tokens = expand_task_tokens(query);
+    let negative_tokens = expand_task_tokens_base(query);
     let mut scored: Vec<ScoredSkill> = candidates
         .iter()
         .map(|c| {
-            let layers = layer_scores(query, &tokens, c);
+            let layers = layer_scores(query, &tokens, &negative_tokens, c);
             let (negative, negative_matched) =
-                negative_penalty(query, &tokens, &c.negative_triggers);
+                negative_penalty(query, &negative_tokens, &c.negative_triggers);
             let score = (0.65 * layers.trigger + 0.35 * layers.keyword + negative).clamp(0.0, 1.0);
             let mut reasons = layers.matched.clone();
             for n in negative_matched.iter().take(3) {
@@ -1309,7 +1485,7 @@ mod tests {
     #[test]
     fn negative_penalty_phrase_id_en_cap() {
         // Frasa multi-kata persis.
-        let toks = expand_task_tokens("buat invoice billing untuk pelanggan");
+        let toks = expand_task_tokens_base("buat invoice billing untuk pelanggan");
         let (pen, matched) = negative_penalty(
             "buat invoice billing untuk pelanggan",
             &toks,
@@ -1318,7 +1494,7 @@ mod tests {
         assert_eq!(matched, vec!["invoice billing"]);
         assert!((pen + 0.12).abs() < 1e-9);
         // ID->EN: "tabel" memperluas ke spreadsheet; "faktur" ke invoice+billing.
-        let toks = expand_task_tokens("olah tabel faktur");
+        let toks = expand_task_tokens_base("olah tabel faktur");
         let (pen, matched) = negative_penalty(
             "olah tabel faktur",
             &toks,
@@ -1331,7 +1507,7 @@ mod tests {
         assert_eq!(matched.len(), 2);
         assert!((pen + 0.24).abs() < 1e-9);
         // Cap -0,30 walau 5 kecocokan unik; duplikat tidak dihitung ulang.
-        let toks = expand_task_tokens("excel csv invoice billing video");
+        let toks = expand_task_tokens_base("excel csv invoice billing video");
         let (pen, matched) = negative_penalty(
             "excel csv invoice billing video",
             &toks,
@@ -1347,7 +1523,7 @@ mod tests {
         assert_eq!(matched.len(), 5);
         assert!((pen + 0.30).abs() < 1e-9);
         // Sebagian frasa saja tidak cocok.
-        let toks = expand_task_tokens("invoice saja");
+        let toks = expand_task_tokens_base("invoice saja");
         let (pen, matched) = negative_penalty("invoice saja", &toks, &["invoice billing".into()]);
         assert!(matched.is_empty() && pen == 0.0);
     }
@@ -1397,6 +1573,57 @@ mod tests {
         let pdf_hit = hits.iter().find(|s| s.id == "r/pdf").unwrap();
         assert!((pdf_hit.layers.negative + 0.24).abs() < 1e-9);
         assert!(pdf_hit.reason.contains("negative trigger 'excel'"));
+    }
+    #[test]
+    fn en_synonym_and_trigger_tag_expansion() {
+        let toks = expand_task_tokens("make a deck and check the excel file");
+        assert!(toks.contains("slides") && toks.contains("presentation"));
+        assert!(toks.contains("spreadsheet"));
+        // Jembatan ID lalu sinonim: tabel -> spreadsheet -> excel.
+        let toks = expand_task_tokens("olah tabel faktur");
+        assert!(toks.contains("excel") && toks.contains("billing"));
+        // Tag skill bertemu kata sinonim di tugas (trigger-tag expansion).
+        let mut sheet = cand("r/sheet", "data-tools", "tables and formulas", 1000);
+        sheet.tags = vec!["spreadsheet".into()];
+        sheet.triggers = vec!["data tools".into()];
+        let out = route(
+            &[sheet],
+            &RoutingConfig::default(),
+            &req("clean up this excel workbook"),
+        );
+        assert_eq!(out.top_candidates.len(), 1);
+        assert!(out.top_candidates[0].layers.trigger >= 0.6);
+        assert!(out.top_candidates[0].reason.contains("spreadsheet"));
+    }
+    #[test]
+    fn top_candidates_always_returned_and_weak_embedding_only_is_no_match() {
+        // Embedding saja (tanpa hit keyword/trigger) skor ~0,45:
+        // dulu suggestions, sekarang no_match; top_candidates tetap ada.
+        let mut c = cand("r/pdf", "pdf", "PDF documents merge split", 1000);
+        c.embedding = Some(vec![1.0, 0.0]);
+        let mut r = req("resep rendang sapi empuk");
+        let task_vec = [0.30f32, 0.954];
+        r.task_embedding = Some(&task_vec);
+        let out = route(&[c.clone()], &RoutingConfig::default(), &r);
+        assert!(
+            out.top_candidates[0].score >= 0.35 && out.top_candidates[0].score < 0.55,
+            "score={}",
+            out.top_candidates[0].score
+        );
+        assert_eq!(out.status, "no_match");
+        assert!(out.skills.is_empty());
+        assert_eq!(out.top_candidates.len(), 1);
+        assert!(!out.top_candidates[0].reason.is_empty());
+        // Dengan hit keyword pada rentang yang sama: tetap suggestions.
+        let mut r2 = req("pdf rendang sapi");
+        r2.task_embedding = Some(&task_vec);
+        let out2 = route(&[c], &RoutingConfig::default(), &r2);
+        assert_ne!(
+            out2.status, "no_match",
+            "hit keyword harus tetap disarankan"
+        );
+        assert!(!out2.skills.is_empty());
+        assert_eq!(out2.top_candidates.len(), 1);
     }
     #[test]
     fn learning_weights_attribution_and_half_life() {
