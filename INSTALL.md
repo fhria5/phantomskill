@@ -117,7 +117,7 @@ Warn the user first: the first sync downloads the starter repositories
 commits, needs network access to GitHub) and security-scans
 every skill, roughly 20 seconds per skill, so expect on the order of
 10–25 minutes depending on the machine. Scanning is parallel by
-default (half the CPU cores, max 8 workers; `sync --concurrency <N>`
+default (min(4, CPU cores) workers; `sync --concurrency <N>`
 overrides — lower it on small-RAM machines) and shows progress with
 an ETA on stderr. Skills that fail the scan are
 quarantined and will never be loaded; that is expected behavior, not an

@@ -491,6 +491,9 @@ impl Store {
         Ok(())
     }
     /// Cache verdict: laporan terakhir untuk hash+versi pemindai+versi gerbang+baseline sama.
+    /// Verdict 'error' (timeout/anggaran/pemindai gagal/panik) TIDAK pernah
+    /// cache hit: skill itu wajib dipindai ulang pada sync berikutnya,
+    /// bukan dikarantina selamanya oleh kegagalan sesaat.
     pub fn cached_scan(
         &self,
         skill_id: &str,
@@ -504,6 +507,7 @@ impl Store {
             .query_row(
                 "SELECT verdict FROM scan_reports WHERE skill_id=?1 AND content_hash=?2
                AND scanner_version=?3 AND gate_version=?4
+               AND verdict IN ('pass','quarantine')
                AND IFNULL(baseline_hash,'')=IFNULL(?5,'') ORDER BY id DESC LIMIT 1",
                 params![
                     skill_id,
@@ -1383,6 +1387,57 @@ mod tests {
         assert_eq!(got.risk_score, Some(5));
         assert_eq!(got.scanned_at, "2026-12-13T00:00:00Z");
         assert_eq!(got.findings_json, rec.findings_json);
+        std::fs::remove_file(&path).ok();
+    }
+    #[test]
+    fn cached_scan_never_hits_error_verdict() {
+        let path = tmp_db("cacheerr");
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).unwrap();
+        let mut rec = ScanRecord {
+            skill_id: "r/pdf".into(),
+            content_hash: "h1".into(),
+            scanner_version: "2.13.9".into(),
+            gate_version: "gate-1.1.1".into(),
+            risk_score: None,
+            severity: None,
+            recommendation: None,
+            max_issue_severity: None,
+            analysis_completeness: None,
+            osv_mode: "local-fallback".into(),
+            baseline_id: None,
+            baseline_hash: None,
+            phantom_findings_json: "[]".into(),
+            findings_json: "[]".into(),
+            report_path: None,
+            duration_ms: Some(0),
+            scanned_at: String::new(),
+            verdict: "error".into(),
+            verdict_reasons_json: "[]".into(),
+        };
+        store.insert_scan(&rec).unwrap();
+        assert!(store
+            .cached_scan("r/pdf", "h1", "2.13.9", "gate-1.1.1", None)
+            .unwrap()
+            .is_none());
+        rec.verdict = "pass".into();
+        store.insert_scan(&rec).unwrap();
+        assert_eq!(
+            store
+                .cached_scan("r/pdf", "h1", "2.13.9", "gate-1.1.1", None)
+                .unwrap()
+                .as_deref(),
+            Some("pass")
+        );
+        // Hash / versi berbeda = miss.
+        assert!(store
+            .cached_scan("r/pdf", "h2", "2.13.9", "gate-1.1.1", None)
+            .unwrap()
+            .is_none());
+        assert!(store
+            .cached_scan("r/pdf", "h1", "9.9.9", "gate-1.1.1", None)
+            .unwrap()
+            .is_none());
         std::fs::remove_file(&path).ok();
     }
 }

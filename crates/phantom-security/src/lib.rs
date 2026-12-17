@@ -358,6 +358,10 @@ pub struct ScanOutcome {
     pub duration_ms: u64,
     pub error: Option<String>,
     pub osv_mode: String,
+    /// Label jujur postur kerentanan: online | snapshot (age N days) |
+    /// stale (age N days) | not_run. Dihitung pemanggil dari snapshot
+    /// nyata (phantomskill_core::osv), bukan ditebak dari isi folder.
+    pub vuln_check: String,
 }
 
 pub struct SkillSpectorScanner {
@@ -365,6 +369,9 @@ pub struct SkillSpectorScanner {
     pub osv_dir: PathBuf,
     pub timeout: Duration,
     pub osv_lookup_online: bool,
+    /// Postur OSV terhitung (lihat phantomskill_core::osv::osv_state).
+    pub osv_mode: String,
+    pub vuln_check: String,
 }
 
 /// Parse laporan JSON dari stdout pemindai. Toleran baris non-JSON di
@@ -396,19 +403,8 @@ impl SkillSpectorScanner {
         baseline: Option<&Path>,
     ) -> ScanOutcome {
         let start = Instant::now();
-        let osv_mode = if self.osv_lookup_online {
-            "online"
-        } else if self
-            .osv_dir
-            .read_dir()
-            .map(|mut d| d.next().is_some())
-            .unwrap_or(false)
-        {
-            "local-snapshot"
-        } else {
-            "local-fallback"
-        }
-        .to_string();
+        let osv_mode = self.osv_mode.clone();
+        let vuln_check = self.vuln_check.clone();
         let fail = |msg: String, start: Instant| ScanOutcome {
             report: None,
             report_path: None,
@@ -416,6 +412,7 @@ impl SkillSpectorScanner {
             duration_ms: start.elapsed().as_millis() as u64,
             error: Some(msg),
             osv_mode: osv_mode.clone(),
+            vuln_check: vuln_check.clone(),
         };
         if !self.executable.is_file() {
             return fail(
@@ -548,6 +545,7 @@ impl SkillSpectorScanner {
                 duration_ms,
                 error: None,
                 osv_mode,
+                vuln_check,
             },
             None => ScanOutcome {
                 report: None,
@@ -568,6 +566,7 @@ impl SkillSpectorScanner {
                     skill_dir.display()
                 )),
                 osv_mode,
+                vuln_check,
             },
         }
     }
@@ -1442,6 +1441,8 @@ mod tests {
             osv_dir: base.join("osv"),
             timeout: Duration::from_secs(10),
             osv_lookup_online: false,
+            osv_mode: "local-fallback".into(),
+            vuln_check: "not_run".into(),
         };
         let out = scanner.scan(&link.join("skill"), &link.join("reports/r.json"), None);
         assert!(out.error.is_none(), "{:?}", out.error);

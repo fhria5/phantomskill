@@ -1,5 +1,6 @@
 //! PhantomSkill CLI (Fase 2: fondasi + routing 3 lapis + MCP STDIO).
 use clap::{Parser, Subcommand};
+use phantomskill_core::osv::{osv_state, refresh_snapshot, OsvState};
 use phantomskill_core::{
     effective_scan_workers, hash_dir, now_rfc3339, repo_slug, resolve_data_dir, sha256_file,
     Config, Layout, Result, GATE_VERSION,
@@ -99,7 +100,7 @@ enum Command {
         #[arg(long)]
         strict: bool,
         /// Parallel scan workers 1..=32 (default: config scan_workers,
-        /// 0/empty = automatic, half the cores, max 8)
+        /// 0/empty = automatic, min(4, cores)
         #[arg(long)]
         concurrency: Option<usize>,
         /// Mode progress di stderr: auto|tty|log|json|off
@@ -175,6 +176,11 @@ enum Command {
     },
     /// Health: scanner, DB, risky config, skill counts
     Doctor,
+    /// Change report from the last sync (added/removed/modified, transitions)
+    Changes {
+        /// Only this repo slug (default: all registered repos)
+        repo_slug: Option<String>,
+    },
     /// Route a task to gate-approved skills (test routing from the terminal)
     Route {
         /// Task description to route
@@ -385,6 +391,13 @@ impl Ctx {
         }
         None
     }
+    fn osv_state(&self) -> OsvState {
+        osv_state(
+            &self.layout.osv(),
+            self.config.security.osv_lookup,
+            self.config.security.osv_max_age_days,
+        )
+    }
     fn scanner_version(&self) -> String {
         self.store
             .get_meta("scanner_version")
@@ -438,6 +451,8 @@ struct ScanJobResult {
     verdict: GateVerdict,
     record: ScanRecord,
     failure: Option<ScanFailure>,
+    vuln_check: String,
+    fully_verified: bool,
 }
 
 /// Hasil karantina-error untuk job yang tidak terpindai (anggaran
@@ -480,6 +495,8 @@ fn quarantine_error_result(
         verdict,
         record,
         failure: Some(failure),
+        vuln_check: "not_run".into(),
+        fully_verified: false,
     }
 }
 
@@ -556,13 +573,20 @@ fn run_scan_job(
             "{}.json",
             &job.content_hash[..12.min(job.content_hash.len())]
         ));
-    let (report, osv_mode, duration_ms, scan_error) = match &scanner_exe {
+    let state = osv_state(
+        &osv_dir,
+        ctx_cfg.security.osv_lookup,
+        ctx_cfg.security.osv_max_age_days,
+    );
+    let (report, osv_mode, vuln_check, duration_ms, scan_error) = match &scanner_exe {
         Some(exe) => {
             let scanner = SkillSpectorScanner {
                 executable: exe.clone(),
                 osv_dir,
                 timeout: Duration::from_secs(ctx_cfg.security.scan_timeout_secs),
                 osv_lookup_online: ctx_cfg.security.osv_lookup,
+                osv_mode: state.check.osv_mode().to_string(),
+                vuln_check: state.check.label(),
             };
             let outcome = scanner.scan(
                 &job.skill_dir,
@@ -572,6 +596,7 @@ fn run_scan_job(
             (
                 outcome.report,
                 outcome.osv_mode,
+                outcome.vuln_check,
                 outcome.duration_ms,
                 outcome.error,
             )
@@ -579,6 +604,7 @@ fn run_scan_job(
         None => (
             None,
             "local-fallback".to_string(),
+            "not_run".to_string(),
             0,
             Some("scanner bundle not registered yet (run init --scanner-path)".into()),
         ),
@@ -659,11 +685,15 @@ fn run_scan_job(
         )
         .unwrap_or_else(|_| "[]".into()),
     };
+    let fully_verified =
+        verdict.kind == VerdictKind::Pass && scan_error.is_none() && state.check.fully_verified();
     ScanJobResult {
         job,
         verdict,
         record,
         failure,
+        vuln_check,
+        fully_verified,
     }
 }
 
@@ -738,33 +768,78 @@ fn sync_repo(
         }
     }
     let repo = &repo_owned;
-    let fetch_dir = ctx.layout.staging().join(format!("fetch-{}", repo.slug));
-    let commit = phantomskill_sync::fetch_source_pinned(&repo.url, &fetch_dir, repo.pin.as_deref())
-        .map_err(|e| format!("sync {} failed: {e}", repo.slug))?;
+    // Snapshot OSV: segarkan hanya bila opt-in eksplisit dan snapshot
+    // absen/basi. Kegagalan refresh tidak menaikkan postur laporan.
+    let mut osv_refresh_error: Option<String> = None;
+    if ctx.config.security.osv_snapshot_refresh && !ctx.config.security.osv_lookup {
+        let before = ctx.osv_state();
+        if !before.check.fully_verified() {
+            match refresh_snapshot(&ctx.layout.osv()) {
+                Ok(meta) => {
+                    ctx.store.audit(
+                        "osv_snapshot_refresh",
+                        &serde_json::json!({"source": meta.source, "ecosystems": meta.ecosystems}),
+                    )?;
+                }
+                Err(e) => osv_refresh_error = Some(e.to_string()),
+            }
+        }
+    }
+    let osv = ctx.osv_state();
+    // Keadaan skill sebelum sync untuk change report.
+    let previous: BTreeMap<String, (String, String)> = ctx
+        .store
+        .list_skills(None, Some(&repo.slug))?
+        .into_iter()
+        .filter(|sk| sk.status != "removed_upstream")
+        .map(|sk| (sk.id, (sk.content_hash, sk.status)))
+        .collect();
+    let previous_commit = repo.last_commit.clone();
+    // Repo terpin yang commit-nya tidak berubah dan checkout-nya sudah
+    // ada: pakai checkout itu, jangan unduh tarball yang sama lagi.
+    let pinned_checkout = match (&repo.pin, &repo.last_commit) {
+        (Some(pin), Some(last)) if pin == last => {
+            let dest = ctx.layout.repos().join(&repo.slug).join(pin);
+            if dest.is_dir() {
+                Some(dest)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let (fetch_dir, commit) = match &pinned_checkout {
+        Some(dest) => (dest.clone(), repo.pin.clone().unwrap()),
+        None => {
+            let fetch_dir = ctx.layout.staging().join(format!("fetch-{}", repo.slug));
+            let commit =
+                phantomskill_sync::fetch_source_pinned(&repo.url, &fetch_dir, repo.pin.as_deref())
+                    .map_err(|e| format!("sync {} failed: {e}", repo.slug))?;
+            (fetch_dir, commit)
+        }
+    };
     let skill_dirs = discover_skills(&fetch_dir);
     let mut jobs: Vec<ScanJob> = Vec::new();
     let mut metas: BTreeMap<String, (phantomskill_index::SkillMeta, PathBuf)> = BTreeMap::new();
     let mut seen_ids: Vec<String> = Vec::new();
     let mut cached = 0usize;
+    let mut cached_verdict: BTreeMap<String, String> = BTreeMap::new();
     for dir in &skill_dirs {
         let meta = parse_skill(&fetch_dir, dir)?;
         let skill_id = format!("{}/{}", repo.slug, meta.name);
         seen_ids.push(skill_id.clone());
         let baseline = baseline_for(ctx, &skill_id, &meta.content_hash);
         let baseline_hash = baseline.as_ref().map(|b| b.1.as_str());
-        let cache_hit = ctx
-            .store
-            .cached_scan(
-                &skill_id,
-                &meta.content_hash,
-                &ctx.scanner_version(),
-                GATE_VERSION,
-                baseline_hash,
-            )?
-            .is_some()
-            && ctx.store.get_skill(&skill_id)?.is_some();
-        if cache_hit {
+        let cache_verdict = ctx.store.cached_scan(
+            &skill_id,
+            &meta.content_hash,
+            &ctx.scanner_version(),
+            GATE_VERSION,
+            baseline_hash,
+        )?;
+        if let Some(v) = cache_verdict {
             cached += 1;
+            cached_verdict.insert(skill_id.clone(), v);
         } else {
             jobs.push(ScanJob {
                 skill_id: skill_id.clone(),
@@ -864,15 +939,18 @@ fn sync_repo(
     }
 
     // Pindahkan checkout ke repos/<slug>/<commit> (versi lama tetap ada).
-    let dest = ctx.layout.repos().join(&repo.slug).join(&commit);
-    if !dest.exists() {
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
+    // Jalur checkout terpin yang sudah ada tidak dipindah/dihapus.
+    if pinned_checkout.is_none() {
+        let dest = ctx.layout.repos().join(&repo.slug).join(&commit);
+        if !dest.exists() {
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::rename(&fetch_dir, &dest)
+                .or_else(|_| phantomskill_sync::copy_dir(&fetch_dir, &dest))?;
         }
-        std::fs::rename(&fetch_dir, &dest)
-            .or_else(|_| phantomskill_sync::copy_dir(&fetch_dir, &dest))?;
+        let _ = std::fs::remove_dir_all(&fetch_dir);
     }
-    let _ = std::fs::remove_dir_all(&fetch_dir);
 
     let (mut approved, mut quarantined) = (0usize, 0usize);
     for (skill_id, (meta, _dir)) in &metas {
@@ -890,9 +968,10 @@ fn sync_repo(
                     "quarantined"
                 }
                 None => {
-                    // Cache hit: pertahankan status lama.
-                    match ctx.store.get_skill(skill_id)? {
-                        Some(old) if old.status == "approved" => {
+                    // Cache hit: status dari verdict cache itu sendiri,
+                    // bukan baris skill lama.
+                    match cached_verdict.get(skill_id).map(|v| v.as_str()) {
+                        Some("pass") => {
                             approved += 1;
                             "approved"
                         }
@@ -927,6 +1006,52 @@ fn sync_repo(
     }
     let removed = ctx.store.mark_removed_upstream(repo.id, &seen_ids)?;
     ctx.store.mark_repo_synced(&repo.slug, &commit, "ok")?;
+    // Change report: diff manifest sebelum vs sesudah sync ini.
+    let current: BTreeMap<String, (String, String)> = ctx
+        .store
+        .list_skills(None, Some(&repo.slug))?
+        .into_iter()
+        .filter(|sk| sk.status != "removed_upstream")
+        .map(|sk| (sk.id, (sk.content_hash, sk.status)))
+        .collect();
+    let mut added = Vec::new();
+    let mut modified = Vec::new();
+    let mut transitions = Vec::new();
+    for (id, (hash, status)) in &current {
+        match previous.get(id) {
+            None => added.push(serde_json::json!({"skill_id": id, "status": status})),
+            Some((old_hash, old_status)) => {
+                if old_hash != hash {
+                    modified.push(serde_json::json!({
+                        "skill_id": id, "status": status,
+                        "previous_status": old_status,
+                    }));
+                }
+                if old_status != status {
+                    transitions.push(serde_json::json!({
+                        "skill_id": id, "from": old_status, "to": status,
+                    }));
+                }
+            }
+        }
+    }
+    let removed_list: Vec<serde_json::Value> = previous
+        .keys()
+        .filter(|id| !current.contains_key(*id))
+        .map(|id| serde_json::json!({"skill_id": id, "previous_status": previous[id].1}))
+        .collect();
+    let changes = serde_json::json!({
+        "repo": repo.slug,
+        "previous_commit": previous_commit,
+        "commit": commit,
+        "synced_at": now_rfc3339(),
+        "added": added,
+        "removed": removed_list,
+        "modified": modified,
+        "transitions": transitions,
+    });
+    ctx.store
+        .set_meta(&format!("changes:{}", repo.slug), &changes.to_string())?;
     let duration_secs = started.elapsed().as_secs();
     ctx.store.audit(
         "sync",
@@ -949,10 +1074,17 @@ fn sync_repo(
     Ok(serde_json::json!({
         "repo": repo.slug, "commit": commit, "skills": seen_ids.len(),
         "approved": approved, "quarantined": quarantined,
-        "scanned": results.len(), "cached": cached, "removed_upstream": removed,
+        "scanned": results.len(), "skipped": cached, "cached": cached,
+        "removed_upstream": removed,
         "workers": workers, "budget_exceeded": budget_exceeded, "timeouts": timeouts,
         "scanner_errors": scanner_errors, "worker_panics": worker_panics,
         "duration_secs": duration_secs,
+        "vuln_check": osv.check.label(),
+        "osv_mode": osv.check.osv_mode(),
+        "osv_source": osv.source,
+        "osv_age_days": osv.age_days,
+        "osv_refresh_error": osv_refresh_error,
+        "changes": changes,
     }))
 }
 
@@ -1279,7 +1411,7 @@ fn run(cli: Cli) -> Result<i32> {
             } else {
                 for s in &summaries {
                     println!(
-                        "{} @ {}: {} skills, {} approved, {} quarantined, {} scanned, {} cached, {}s, {} workers",
+                        "{} @ {}: {} skills, {} approved, {} quarantined, {} scanned, {} skipped (cached), {}s, {} workers",
                         s["repo"].as_str().unwrap_or(""),
                         &s["commit"].as_str().unwrap_or("")
                             [..12.min(s["commit"].as_str().unwrap_or("").len())],
@@ -1287,10 +1419,38 @@ fn run(cli: Cli) -> Result<i32> {
                         s["approved"],
                         s["quarantined"],
                         s["scanned"],
-                        s["cached"],
+                        s["skipped"],
                         s["duration_secs"],
                         s["workers"]
                     );
+                    println!(
+                        "  vuln_check: {}",
+                        s["vuln_check"].as_str().unwrap_or("not_run")
+                    );
+                    if let Some(e) = s["osv_refresh_error"].as_str() {
+                        println!("  OSV snapshot refresh failed: {e}");
+                    }
+                    for kind in ["added", "removed", "modified"] {
+                        if let Some(items) = s["changes"][kind].as_array() {
+                            for it in items {
+                                println!(
+                                    "  {kind}: {} ({})",
+                                    it["skill_id"].as_str().unwrap_or(""),
+                                    it["status"].as_str().unwrap_or("removed_upstream")
+                                );
+                            }
+                        }
+                    }
+                    if let Some(items) = s["changes"]["transitions"].as_array() {
+                        for it in items {
+                            println!(
+                                "  transition: {} {} -> {}",
+                                it["skill_id"].as_str().unwrap_or(""),
+                                it["from"].as_str().unwrap_or(""),
+                                it["to"].as_str().unwrap_or("")
+                            );
+                        }
+                    }
                 }
             }
             // Kegagalan pemindai bukan sukses: exit 2 agar agen/skrip tahu.
@@ -1420,14 +1580,19 @@ fn run(cli: Cli) -> Result<i32> {
                     "skill_id": skill_id, "verdict": result.record.verdict,
                     "reasons": result.verdict.reasons, "risk_score": result.record.risk_score,
                     "osv_mode": result.record.osv_mode, "duration_ms": result.record.duration_ms,
+                    "vuln_check": result.vuln_check,
+                    "fully_verified": result.fully_verified,
                 }));
             } else {
                 println!("{}: {}", skill_id, result.record.verdict.to_uppercase());
                 for r in &result.verdict.reasons {
                     println!("  - {r}");
                 }
-                if result.record.osv_mode == "local-fallback" {
-                    println!("  (SC4 incomplete: static OSV fallback, not a full CVE check)");
+                println!("  vuln_check: {}", result.vuln_check);
+                if !result.fully_verified {
+                    println!(
+                        "  (not fully verified: vulnerability check did not run on fresh data)"
+                    );
                 }
             }
             Ok(if result.verdict.kind == VerdictKind::Pass {
@@ -1709,19 +1874,16 @@ fn run(cli: Cli) -> Result<i32> {
             let (approved, quarantined, pending) = ctx.store.counts()?;
             let scanner_error_skills = ctx.store.scanner_error_skill_count()?;
             let warnings = ctx.config.security_warnings();
-            let osv_mode = if ctx.config.security.osv_lookup {
-                "online"
-            } else if ctx
-                .layout
-                .osv()
-                .read_dir()
-                .map(|mut d| d.next().is_some())
-                .unwrap_or(false)
-            {
-                "local-snapshot"
-            } else {
-                "local-fallback (SC4 incomplete: static fallback, not a full CVE check)"
+            let osv = ctx.osv_state();
+            let osv_mode = osv.check.osv_mode();
+            let age_of = |path: &std::path::Path| -> Option<i64> {
+                let md = std::fs::metadata(path).ok()?;
+                let t = md.modified().ok()?;
+                let epoch = t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+                Some(((phantomskill_core::osv::now_epoch() - epoch).max(0)) / 86400)
             };
+            let scanner_age = exe.as_ref().and_then(|p| age_of(p));
+            let model_age = age_of(&ctx.layout.models());
             let out = serde_json::json!({
                 "data_dir": ctx.layout.root.to_string_lossy(),
                 "gate_version": GATE_VERSION,
@@ -1730,6 +1892,13 @@ fn run(cli: Cli) -> Result<i32> {
                 "scanner_hash_ok": hash_ok,
                 "scanner_version": ctx.scanner_version(),
                 "osv_mode": osv_mode,
+                "vuln_check": osv.check.label(),
+                "osv_source": osv.source,
+                "osv_ecosystems": osv.ecosystems,
+                "osv_age_days": osv.age_days,
+                "osv_max_age_days": ctx.config.security.osv_max_age_days,
+                "scanner_age_days": scanner_age,
+                "model_age_days": model_age,
                 "skills_approved": approved, "skills_quarantined": quarantined,
                 "skills_pending": pending,
                 "scanner_error_skills": scanner_error_skills,
@@ -1755,7 +1924,30 @@ fn run(cli: Cli) -> Result<i32> {
                     },
                     if hash_ok { "matches" } else { "not verified" }
                 );
-                println!("OSV: {osv_mode}");
+                println!(
+                    "Scanner source: {} (version {}, age {})",
+                    out["scanner_path"].as_str().unwrap_or("-"),
+                    ctx.scanner_version(),
+                    scanner_age
+                        .map(|d| format!("{d} days"))
+                        .unwrap_or_else(|| "unknown".into())
+                );
+                println!(
+                    "Model source: {} in {} (age {})",
+                    phantomskill_embed::MODEL_NAME,
+                    ctx.layout.models().display(),
+                    model_age
+                        .map(|d| format!("{d} days"))
+                        .unwrap_or_else(|| "unknown".into())
+                );
+                println!(
+                    "Vulnerability data: vuln_check={} (osv_mode={}, source={}, ecosystems={}, age={})",
+                    osv.check.label(),
+                    osv_mode,
+                    osv.source,
+                    if osv.ecosystems.is_empty() { "-".to_string() } else { osv.ecosystems.join(",") },
+                    osv.age_days.map(|d| format!("{d} days")).unwrap_or_else(|| "n/a".into())
+                );
                 println!(
                     "Skills: {approved} approved, {quarantined} quarantined, {pending} pending"
                 );
@@ -1776,6 +1968,68 @@ fn run(cli: Cli) -> Result<i32> {
             } else {
                 2
             })
+        }
+        Command::Changes { repo_slug } => {
+            let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
+            let repos = match &repo_slug {
+                Some(slug) => vec![ctx
+                    .store
+                    .get_repo(slug)?
+                    .ok_or_else(|| format!("repo {slug} is not registered"))?],
+                None => ctx.store.list_repos()?,
+            };
+            let mut reports = Vec::new();
+            for repo in &repos {
+                match ctx.store.get_meta(&format!("changes:{}", repo.slug))? {
+                    Some(text) => {
+                        let v: serde_json::Value = serde_json::from_str(&text)
+                            .unwrap_or_else(|_| serde_json::json!({"repo": repo.slug}));
+                        reports.push(v);
+                    }
+                    None => reports.push(serde_json::json!({
+                        "repo": repo.slug, "commit": repo.last_commit,
+                        "added": [], "removed": [], "modified": [], "transitions": [],
+                        "note": "no sync change report recorded yet; run phantomskill sync",
+                    })),
+                }
+            }
+            if json {
+                print_json(&reports);
+            } else {
+                for r in &reports {
+                    println!(
+                        "{} @ {} (previous {})",
+                        r["repo"].as_str().unwrap_or(""),
+                        r["commit"].as_str().unwrap_or("-"),
+                        r["previous_commit"].as_str().unwrap_or("-")
+                    );
+                    if let Some(note) = r["note"].as_str() {
+                        println!("  {note}");
+                    }
+                    for kind in ["added", "removed", "modified"] {
+                        if let Some(items) = r[kind].as_array() {
+                            for it in items {
+                                println!(
+                                    "  {kind}: {} ({})",
+                                    it["skill_id"].as_str().unwrap_or(""),
+                                    it["status"].as_str().unwrap_or("removed_upstream")
+                                );
+                            }
+                        }
+                    }
+                    if let Some(items) = r["transitions"].as_array() {
+                        for it in items {
+                            println!(
+                                "  transition: {} {} -> {}",
+                                it["skill_id"].as_str().unwrap_or(""),
+                                it["from"].as_str().unwrap_or(""),
+                                it["to"].as_str().unwrap_or("")
+                            );
+                        }
+                    }
+                }
+            }
+            Ok(0)
         }
         Command::Route {
             task,

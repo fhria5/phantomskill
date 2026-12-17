@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 pub mod dist;
 pub mod download;
+pub mod osv;
 pub mod target;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -78,6 +79,8 @@ pub struct SecurityConfig {
     pub scan_mode: String,
     pub osv_lookup: bool,
     pub osv_snapshot_refresh: bool,
+    /// Umur maksimum snapshot OSV lokal agar disebut segar (hari).
+    pub osv_max_age_days: i64,
     pub pass_max_risk: i64,
     pub hard_block_rules: Vec<String>,
     pub hard_block_categories: Vec<String>,
@@ -96,10 +99,11 @@ impl Default for SecurityConfig {
             scan_mode: "no-llm".into(),
             osv_lookup: false,
             osv_snapshot_refresh: false,
+            osv_max_age_days: 30,
             pass_max_risk: 20,
             hard_block_rules: DEFAULT_HARD_RULES.iter().map(|s| s.to_string()).collect(),
             hard_block_categories: vec!["Prompt Injection".into()],
-            // 0 = otomatis: clamp(available_parallelism/2, 1, 8).
+            // 0 = otomatis: min(4, available_parallelism).
             // Nilai eksplisit lama (mis. 4) tetap dihormati.
             scan_workers: 0,
             scan_timeout_secs: 300,
@@ -208,6 +212,9 @@ impl Config {
         if self.routing.max_skills == 0 || self.routing.max_skills > 3 {
             return Err("routing.max_skills must be 1..=3 in the MVP".into());
         }
+        if !(1..=365).contains(&self.security.osv_max_age_days) {
+            return Err("security.osv_max_age_days must be 1..=365".into());
+        }
         if self.security.scan_workers > 32 {
             return Err("security.scan_workers must be 0 (automatic) or 1..=32".into());
         }
@@ -276,11 +283,11 @@ impl Config {
     }
 }
 
-/// Worker pindai otomatis dari jumlah core logis: separuhnya, ter-clamp
-/// 1..=8. Cap 8 karena tiap worker = satu proses bundle pemindai;
-/// RAM adalah batas nyata, bukan CPU saja.
+/// Worker pindai otomatis: min(4, core logis). Tiap worker = satu proses
+/// bundle pemindai; RAM adalah batas nyata, bukan CPU saja. Nilai config
+/// eksplisit / flag tetap dihormati (lihat effective_scan_workers_with).
 pub fn auto_scan_workers(parallelism: usize) -> usize {
-    (parallelism / 2).clamp(1, 8)
+    parallelism.clamp(1, 4)
 }
 
 /// Worker pindai efektif. Presedensi: flag `--concurrency` > config
@@ -644,13 +651,13 @@ mod tests {
     }
     #[test]
     fn scan_workers_precedence_and_clamp() {
-        // Otomatis: separuh core, clamp 1..=8.
+        // Otomatis: min(4, core).
         assert_eq!(auto_scan_workers(1), 1);
-        assert_eq!(auto_scan_workers(2), 1);
-        assert_eq!(auto_scan_workers(4), 2);
+        assert_eq!(auto_scan_workers(2), 2);
+        assert_eq!(auto_scan_workers(4), 4);
         assert_eq!(auto_scan_workers(8), 4);
-        assert_eq!(auto_scan_workers(16), 8);
-        assert_eq!(auto_scan_workers(128), 8);
+        assert_eq!(auto_scan_workers(16), 4);
+        assert_eq!(auto_scan_workers(128), 4);
         // Flag menang atas config dan CPU.
         assert_eq!(effective_scan_workers_with(Some(3), 4, 8).unwrap(), 3);
         assert_eq!(effective_scan_workers_with(Some(32), 0, 2).unwrap(), 32);
@@ -658,7 +665,7 @@ mod tests {
         assert_eq!(effective_scan_workers_with(None, 4, 16).unwrap(), 4);
         // Config 0 = otomatis.
         assert_eq!(effective_scan_workers_with(None, 0, 8).unwrap(), 4);
-        assert_eq!(effective_scan_workers_with(None, 0, 2).unwrap(), 1);
+        assert_eq!(effective_scan_workers_with(None, 0, 2).unwrap(), 2);
         // Di luar 1..=32 galat, termasuk flag 0.
         assert!(effective_scan_workers_with(Some(0), 0, 8).is_err());
         assert!(effective_scan_workers_with(Some(33), 0, 8).is_err());

@@ -348,6 +348,14 @@ pub fn run_inspect(ctx: &Ctx, skill_id: &str, json: bool) -> Result<i32> {
         2
     };
 
+    let osv_now = ctx.osv_state();
+    let vuln_check_of = |r: &phantomskill_store::ScanRecord| -> String {
+        match r.osv_mode.as_str() {
+            "online" => "online".into(),
+            "local-snapshot" => osv_now.check.label(),
+            _ => "not_run".into(),
+        }
+    };
     let scan_json = current.map(|r| {
         serde_json::json!({
             "verdict": r.verdict,
@@ -357,6 +365,8 @@ pub fn run_inspect(ctx: &Ctx, skill_id: &str, json: bool) -> Result<i32> {
             "max_issue_severity": r.max_issue_severity,
             "analysis_completeness": r.analysis_completeness,
             "osv_mode": r.osv_mode,
+            "vuln_check": vuln_check_of(r),
+            "fully_verified": r.verdict == "pass" && matches!(vuln_check_of(r).as_str(), "online") || (r.verdict == "pass" && vuln_check_of(r).starts_with("snapshot")),
             "scanner_version": r.scanner_version,
             "gate_version": r.gate_version,
             "duration_ms": r.duration_ms,
@@ -430,10 +440,11 @@ pub fn run_inspect(ctx: &Ctx, skill_id: &str, json: bool) -> Result<i32> {
                 r.analysis_completeness.as_deref().unwrap_or("-"),
             );
             println!(
-                "  scanner {} · gate {} · OSV {} · duration {} ms · {}",
+                "  scanner {} · gate {} · OSV {} · vuln_check {} · duration {} ms · {}",
                 r.scanner_version,
                 r.gate_version,
                 r.osv_mode,
+                vuln_check_of(r),
                 r.duration_ms
                     .map(|d| d.to_string())
                     .unwrap_or_else(|| "-".into()),

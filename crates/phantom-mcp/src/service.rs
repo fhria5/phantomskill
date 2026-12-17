@@ -598,6 +598,11 @@ impl PhantomService {
             "token_budget": self.config.routing.token_budget,
             "max_skills": self.config.routing.max_skills,
             "repos": repos,
+            "vuln_check": phantomskill_core::osv::osv_state(
+                &self.layout.osv(),
+                self.config.security.osv_lookup,
+                self.config.security.osv_max_age_days,
+            ).check.label(),
         }))
     }
 }

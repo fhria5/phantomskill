@@ -59,8 +59,17 @@ starter repositories the quarantine rate is 23.5% after installing the
 curated baselines (about half without them), mostly hard rules
 firing on skills that legitimately mention credentials or shell access;
 the human override exists for exactly that. Dependency vulnerability
-checking runs offline against a local fallback, not a live CVE database,
-and reports say so.
+checking is reported honestly as `vuln_check`: `not_run` when no local
+OSV snapshot exists (the scanner's static fallback is not a CVE check),
+`snapshot (age N days)` / `stale (age N days)` for a local snapshot
+(`osv/PyPI/all.zip`, `osv/npm/all.zip`; fresh means at most
+`security.osv_max_age_days`, default 30), or `online` only when you
+explicitly set `security.osv_lookup = true` (dependency names are then
+sent to OSV.dev). A skill is only `fully_verified` with a fresh snapshot
+or online lookup. Setting `security.osv_snapshot_refresh = true` makes
+sync download fresh OSV bulk snapshots when the local one is missing or
+stale; it is off by default and is the only other network use besides
+the repositories you sync and the one-time setup downloads.
 
 ## Install
 
@@ -136,13 +145,15 @@ packages from v0.1.3 are still accepted there).
 The first sync scans every skill, so it takes a while (roughly 20
 seconds per skill; the starter set is 35 skills — expect on the order
 of 10-25 minutes; there is no measured under-10-minute install).
-Scanning runs in parallel: by default half your CPU cores, capped at
-8 workers (`sync --concurrency <1-32>` overrides; each worker is one
+Scanning runs in parallel: by default min(4, CPU cores) workers (`sync --concurrency <1-32>` overrides; each worker is one
 scanner process, so RAM is the real limit on small machines). Progress
 with an ETA shows on stderr; `--quiet` hides it, `--progress
 tty|log|json|off` forces a mode, and with `--json` stdout stays pure
 JSON while progress events go to stderr as JSON lines. Later
-syncs reuse cached verdicts and only rescan what changed. You do not
+syncs reuse cached verdicts (keyed by content hash, scanner version, and
+gate version), report scanned/skipped counts, rescan only what changed,
+and print a change report (`phantomskill changes` replays the last one:
+added/removed/modified skills and approved/quarantined transitions). You do not
 need to install Python, Node, or Docker yourself; the scanner bundle
 carries its own isolated runtime and the model bundle carries ONNX
 Runtime — that is not the same as "zero runtime dependencies", and we
@@ -220,7 +231,8 @@ SHA-256-verified before extraction; a checksum mismatch stops setup.
 Skill content is hash-verified again before loading. Overrides are
 human-only, reason-required, audit-logged, and expire on content change.
 There is no telemetry and no phone-home; network use is limited to the
-repositories you sync and the one-time setup downloads.
+repositories you sync, the one-time setup downloads, and — only if you
+explicitly enable them — OSV online lookup or OSV snapshot refresh.
 
 ## License and attribution
 
