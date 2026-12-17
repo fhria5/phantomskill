@@ -330,7 +330,8 @@ pub fn phantom_rules_scan(skill_dir: &Path) -> Vec<Finding> {
             continue;
         }
         let text = String::from_utf8_lossy(&bytes).to_lowercase();
-        let rel_s = rel.to_string_lossy().to_string();
+        // Sitasi file selalu gaya POSIX agar konsisten lintas OS.
+        let rel_s = rel.to_string_lossy().replace('\\', "/");
         for (i, line) in text.lines().enumerate() {
             let lineno = i + 1;
             for phrase in CONCEAL_PHRASES {
