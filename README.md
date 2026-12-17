@@ -86,7 +86,20 @@ policy and stays flagged `overridden` — the policy does not silently
 cancel an explicit human decision. Setting `security.osv_snapshot_refresh = true` makes
 sync download fresh OSV bulk snapshots when the local one is missing or
 stale; it is off by default and is the only other network use besides
-the repositories you sync and the one-time setup downloads.
+the repositories you sync and the one-time setup downloads. First-run
+cost: two bulk archives downloaded once, then only when
+the snapshot passes `security.osv_max_age_days`. Measured
+2026-12-17 from this sandbox: PyPI 38,736,303 bytes + npm
+224,586,020 bytes = 263,322,323 bytes total, 83 s wall for the sync
+that refreshed them. Budget roughly a quarter gigabyte per refresh. Both archives must
+download and validate as complete zips before either replaces the old
+snapshot; on any failure the old snapshot stays, sync reports
+`osv_refresh_error`, and `vuln_check` is never upgraded. Offline with
+refresh enabled behaves the same way: the error is reported and the
+previous posture (`not_run`/`stale`/fresh snapshot) is kept. A snapshot
+is only recognized when both `osv/PyPI/all.zip` and `osv/npm/all.zip`
+are complete archives; corrupt `snapshot.json` metadata reports
+`not_run`, never a pass.
 
 ## Install
 

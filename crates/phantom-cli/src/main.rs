@@ -795,6 +795,7 @@ fn sync_repo(
     // Snapshot OSV: segarkan hanya bila opt-in eksplisit dan snapshot
     // absen/basi. Kegagalan refresh tidak menaikkan postur laporan.
     let mut osv_refresh_error: Option<String> = None;
+    let mut osv_refresh: Option<serde_json::Value> = None;
     if ctx.config.security.osv_snapshot_refresh && !ctx.config.security.osv_lookup {
         let before = ctx.osv_state();
         if !before.check.fully_verified() {
@@ -802,8 +803,18 @@ fn sync_repo(
                 Ok(meta) => {
                     ctx.store.audit(
                         "osv_snapshot_refresh",
-                        &serde_json::json!({"source": meta.source, "ecosystems": meta.ecosystems}),
+                        &serde_json::json!({
+                            "source": meta.source, "ecosystems": meta.ecosystems,
+                            "archive_bytes": meta.archive_bytes,
+                            "total_bytes": meta.total_bytes,
+                        }),
                     )?;
+                    osv_refresh = Some(serde_json::json!({
+                        "source": meta.source,
+                        "fetched_at": meta.fetched_at,
+                        "archive_bytes": meta.archive_bytes,
+                        "total_bytes": meta.total_bytes,
+                    }));
                 }
                 Err(e) => osv_refresh_error = Some(e.to_string()),
             }
@@ -1108,6 +1119,7 @@ fn sync_repo(
         "osv_source": osv.source,
         "osv_age_days": osv.age_days,
         "osv_refresh_error": osv_refresh_error,
+        "osv_refresh": osv_refresh,
         "changes": changes,
     }))
 }
