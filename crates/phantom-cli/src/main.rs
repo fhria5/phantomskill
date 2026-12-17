@@ -468,6 +468,7 @@ enum ScanFailure {
     Timeout,
     ScannerError,
     Panic,
+    ChronicErrorSkip,
 }
 
 struct ScanJobResult {
@@ -694,10 +695,18 @@ fn run_scan_job(
         },
         duration_ms: Some(duration_ms as i64),
         scanned_at: now_rfc3339(),
-        verdict: match verdict.kind {
-            VerdictKind::Pass => "pass",
-            VerdictKind::Quarantine => "quarantine",
-            VerdictKind::Error => "error",
+        // Error pemindai (timeout/gagal) dicatat verdict "error",
+        // bukan "quarantine": status skill tetap quarantined
+        // (fail-closed), tapi verdict error tidak pernah jadi cache
+        // hit sehingga sync berikutnya benar-benar mencoba lagi.
+        verdict: if scan_error.is_some() {
+            "error"
+        } else {
+            match verdict.kind {
+                VerdictKind::Pass => "pass",
+                VerdictKind::Quarantine => "quarantine",
+                VerdictKind::Error => "error",
+            }
         }
         .into(),
         verdict_reasons_json: serde_json::to_string(
@@ -892,6 +901,37 @@ fn sync_repo(
     let budget = ctx.config.security.scan_budget_secs;
     let scan_started = Instant::now();
     jobs.sort_by(|a, b| a.skill_id.cmp(&b.skill_id));
+    // P2-B: skill dengan error beruntun >= ambang opt-in dilewati
+    // pindainya, tetap dikarantina dengan alasan terlihat (tidak
+    // dihapus, tidak diloloskan, tercatat sebagai verdict error baru).
+    let skip_after = ctx.config.security.scan_error_skip_after;
+    let mut chronic_skips: Vec<ScanJobResult> = Vec::new();
+    if skip_after > 0 {
+        let mut kept = Vec::new();
+        for job in jobs {
+            let errors = ctx
+                .store
+                .consecutive_scan_errors(&job.skill_id, &job.content_hash)?;
+            if errors >= skip_after {
+                chronic_skips.push(quarantine_error_result(
+                    job,
+                    &ctx.scanner_version(),
+                    &format!(
+                        "scan skipped: {errors} consecutive scan errors for this content                          (security.scan_error_skip_after={skip_after}); quarantined,                          set it to 0 or change the skill to retry"
+                    ),
+                    ScanFailure::ChronicErrorSkip,
+                ));
+            } else {
+                kept.push(job);
+            }
+        }
+        jobs = kept;
+    }
+    let chronic_error_skips = chronic_skips.len();
+    let chronic_error_skill_ids: Vec<String> = chronic_skips
+        .iter()
+        .map(|r| r.job.skill_id.clone())
+        .collect();
     let total_jobs = jobs.len();
     let job_meta: Vec<(String, String)> = jobs
         .iter()
@@ -960,6 +1000,7 @@ fn sync_repo(
             ScanFailure::Panic,
         ));
     }
+    results.extend(chronic_skips);
     results.sort_by(|a, b| a.job.skill_id.cmp(&b.job.skill_id));
     let count_failure =
         |kind: ScanFailure| results.iter().filter(|r| r.failure == Some(kind)).count();
@@ -1113,6 +1154,9 @@ fn sync_repo(
         "removed_upstream": removed,
         "workers": workers, "budget_exceeded": budget_exceeded, "timeouts": timeouts,
         "scanner_errors": scanner_errors, "worker_panics": worker_panics,
+        "chronic_error_skips": chronic_error_skips,
+        "chronic_error_skill_ids": chronic_error_skill_ids,
+        "scan_timeout_secs": ctx.config.security.scan_timeout_secs,
         "duration_secs": duration_secs,
         "vuln_check": osv.check.label(),
         "osv_mode": osv.check.osv_mode(),

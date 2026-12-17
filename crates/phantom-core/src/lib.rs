@@ -91,6 +91,11 @@ pub struct SecurityConfig {
     pub scan_workers: usize,
     pub scan_timeout_secs: u64,
     pub scan_budget_secs: u64,
+    /// P2-B: setelah N error pindai beruntun untuk content hash yang
+    /// sama, sync melewati pindai ulang dan mengarantina dengan alasan
+    /// terlihat. 0 = tidak pernah lewati (default konservatif: retry
+    /// tiap sync). Skill tidak pernah dihapus/diloloskan oleh ini.
+    pub scan_error_skip_after: u64,
     /// Path executable bundle SkillSpector terdaftar (diisi init --scanner-path).
     pub scanner_path: Option<String>,
     /// P1-E: bila true, routing/load hanya untuk skill fully_verified
@@ -118,6 +123,7 @@ impl Default for SecurityConfig {
             scan_workers: 0,
             scan_timeout_secs: 300,
             scan_budget_secs: 0,
+            scan_error_skip_after: 0,
             scanner_path: None,
             require_fully_verified: false,
         }
@@ -225,6 +231,15 @@ impl Config {
         }
         if !(1..=365).contains(&self.security.osv_max_age_days) {
             return Err("security.osv_max_age_days must be 1..=365".into());
+        }
+        if !(1..=3600).contains(&self.security.scan_timeout_secs) {
+            return Err("security.scan_timeout_secs must be 1..=3600".into());
+        }
+        if self.security.scan_budget_secs > 86400 {
+            return Err("security.scan_budget_secs must be 0 (unlimited) or 1..=86400".into());
+        }
+        if self.security.scan_error_skip_after > 100 {
+            return Err("security.scan_error_skip_after must be 0 (never skip) or 1..=100".into());
         }
         if self.security.scan_workers > 32 {
             return Err("security.scan_workers must be 0 (automatic) or 1..=32".into());

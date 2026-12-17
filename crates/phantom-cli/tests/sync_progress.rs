@@ -316,3 +316,48 @@ fn data_dir_symlink_sync_tetap_berhasil() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn error_beruntun_dilewati_terlihat_tetap_karantina() {
+    let (root, data, scanner) = setup("chronic", &["a-lambat", "b-cepat"]);
+    fs::create_dir_all(&data).unwrap();
+    fs::write(
+        data.join("config.toml"),
+        "[security]\nscan_timeout_secs = 1\nscan_error_skip_after = 2\n",
+    )
+    .unwrap();
+    // Sync 1+2: a-lambat timeout (error, karantina, bukan cache pass).
+    for round in 1..=2 {
+        let out = run(&data, &scanner, &["--json", "sync", "--concurrency", "2"]);
+        let summary = stdout_json(&out);
+        assert_eq!(summary[0]["timeouts"], 1, "round {round}");
+        assert_eq!(summary[0]["chronic_error_skips"], 0, "round {round}");
+        assert_eq!(summary[0]["quarantined"], 1, "round {round}");
+    }
+    // Sync 3: dilewati terlihat, jauh lebih cepat dari timeout 1 dtk,
+    // tetap karantina dan disebut namanya.
+    let started = std::time::Instant::now();
+    let out = run(&data, &scanner, &["--json", "sync", "--concurrency", "2"]);
+    let elapsed = started.elapsed();
+    let summary = stdout_json(&out);
+    assert_eq!(summary[0]["timeouts"], 0);
+    assert_eq!(summary[0]["chronic_error_skips"], 1);
+    assert!(
+        summary[0]["chronic_error_skill_ids"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("/a-lambat"),
+        "{summary}"
+    );
+    assert_eq!(summary[0]["quarantined"], 1);
+    assert_eq!(summary[0]["approved"], 1);
+    assert!(
+        elapsed < std::time::Duration::from_millis(900),
+        "sync skip harus < timeout: {elapsed:?}"
+    );
+    let rows = statuses(&data, &scanner);
+    assert!(rows
+        .iter()
+        .any(|(id, st)| id.ends_with("/a-lambat") && st == "quarantined"));
+    let _ = fs::remove_dir_all(&root);
+}

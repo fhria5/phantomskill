@@ -91,7 +91,21 @@ cost: two bulk archives downloaded once, then only when
 the snapshot passes `security.osv_max_age_days`. Measured
 2026-12-17 from this sandbox: PyPI 38,736,303 bytes + npm
 224,586,020 bytes = 263,322,323 bytes total, 83 s wall for the sync
-that refreshed them. Budget roughly a quarter gigabyte per refresh. Both archives must
+that refreshed them. Budget roughly a quarter gigabyte per refresh.
+
+Scan timeouts: `security.scan_timeout_secs` (default 300, range
+1..=3600) caps each skill scan; `security.scan_budget_secs` (default
+0 = unlimited) caps a whole sync. A timeout or scanner error is
+recorded as verdict `error`, the skill stays quarantined
+(fail-closed), and errors are never cache hits, so the next sync
+retries. One chronically slow skill therefore costs up to the
+per-skill timeout on every sync (measured on the pinned starter:
+one skill hits the 300 s cap). Opt in to
+`security.scan_error_skip_after = N` to stop retrying after N
+consecutive errors for the same content: the skill is skipped with a
+visible reason in the sync report (`chronic_error_skips`), stays
+quarantined, and is retried again if its content changes or you set
+the value back to 0 (the default, never skip). Both archives must
 download and validate as complete zips before either replaces the old
 snapshot; on any failure the old snapshot stays, sync reports
 `osv_refresh_error`, and `vuln_check` is never upgraded. Offline with

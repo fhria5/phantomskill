@@ -886,6 +886,25 @@ impl Store {
             |r| r.get(0),
         )?)
     }
+    /// Error pindai beruntun terakhir untuk skill+content hash ini
+    /// (verdict 'error' tanpa putus). Dipakai kebijakan P2-B; verdict
+    /// error tidak pernah jadi cache hit, jadi hitungan ini hanya
+    /// untuk melewati retry secara terlihat, bukan meloloskan.
+    pub fn consecutive_scan_errors(&self, skill_id: &str, content_hash: &str) -> Result<u64> {
+        let mut stmt = self.conn.prepare(
+            "SELECT verdict FROM scan_reports WHERE skill_id=?1 AND content_hash=?2 ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map(params![skill_id, content_hash], |r| r.get::<_, String>(0))?;
+        let mut count = 0u64;
+        for row in rows {
+            if row? == "error" {
+                count += 1;
+            } else {
+                break;
+            }
+        }
+        Ok(count)
+    }
     pub fn embedding_count(&self) -> Result<i64> {
         Ok(self
             .conn
