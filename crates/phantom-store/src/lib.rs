@@ -905,6 +905,31 @@ impl Store {
         }
         Ok(count)
     }
+    /// Agregat laporan kalibrasi lokal (P2-E): (total pindai, pindai
+    /// error, skill dengan pindai terakhir error, skill approved
+    /// dengan baseline, skill quarantined dengan baseline).
+    pub fn gate_report_aggregates(&self) -> Result<(i64, i64, i64, i64, i64)> {
+        let q = |sql: &str| -> Result<i64> { Ok(self.conn.query_row(sql, [], |r| r.get(0))?) };
+        Ok((
+            q("SELECT COUNT(*) FROM scan_reports")?,
+            q("SELECT COUNT(*) FROM scan_reports WHERE verdict='error'")?,
+            q("SELECT COUNT(*) FROM scan_reports s WHERE s.id = \
+               (SELECT MAX(id) FROM scan_reports WHERE skill_id = s.skill_id) \
+               AND s.verdict='error'")?,
+            q(
+                "SELECT COUNT(*) FROM skills sk JOIN scan_reports s ON s.skill_id=sk.id \
+               AND s.content_hash=sk.content_hash WHERE sk.status='approved' \
+               AND s.baseline_id IS NOT NULL AND s.id = \
+               (SELECT MAX(id) FROM scan_reports WHERE skill_id = sk.id)",
+            )?,
+            q(
+                "SELECT COUNT(*) FROM skills sk JOIN scan_reports s ON s.skill_id=sk.id \
+               AND s.content_hash=sk.content_hash WHERE sk.status='quarantined' \
+               AND s.baseline_id IS NOT NULL AND s.id = \
+               (SELECT MAX(id) FROM scan_reports WHERE skill_id = sk.id)",
+            )?,
+        ))
+    }
     pub fn embedding_count(&self) -> Result<i64> {
         Ok(self
             .conn

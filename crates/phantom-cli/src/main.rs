@@ -178,6 +178,9 @@ enum Command {
     },
     /// Health: scanner, DB, risky config, skill counts
     Doctor,
+    /// Local gate calibration report (opt-in: logging.local_analytics;
+    /// never transmitted, never changes a verdict)
+    Report,
     /// Change report from the last sync (added/removed/modified, transitions)
     Changes {
         /// Only this repo slug (default: all registered repos)
@@ -2073,6 +2076,76 @@ fn run(cli: Cli) -> Result<i32> {
             } else {
                 2
             })
+        }
+        Command::Report => {
+            let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;
+            if !ctx.config.logging.local_analytics {
+                return Err(
+                    "gate report is opt-in: set logging.local_analytics = true in config.toml                      (local only, never transmitted)"
+                        .into(),
+                );
+            }
+            let (approved, quarantined, pending) = ctx.store.counts()?;
+            let (total_scans, error_scans, latest_error, base_approved, base_quarantined) =
+                ctx.store.gate_report_aggregates()?;
+            let summaries = quarantine_report::quarantine_summaries(&ctx)?;
+            let grouped = quarantine_report::grouped_report(&summaries);
+            let top_rules: Vec<serde_json::Value> = grouped["rules"]
+                .as_array()
+                .map(|rules| rules.iter().take(10).cloned().collect())
+                .unwrap_or_default();
+            let rate = |n: i64, d: i64| {
+                if d > 0 {
+                    serde_json::json!((n as f64) / (d as f64))
+                } else {
+                    serde_json::Value::Null
+                }
+            };
+            let out = serde_json::json!({
+                "schema": "gate-report/1",
+                "generated_at": now_rfc3339(),
+                "local_only": true,
+                "transmitted": false,
+                "skills": {"approved": approved, "quarantined": quarantined, "pending": pending},
+                "top_reject_rules": top_rules,
+                "baselines": {
+                    "approved_with_baseline": base_approved,
+                    "quarantined_with_baseline": base_quarantined,
+                    // Mengukur verdict yang berubah karena baseline
+                    // butuh sync pembanding tanpa baseline (P1-A: 10/15);
+                    // laporan ini tidak mengarangnya dari satu DB.
+                    "verdicts_changed_by_baseline": "not_measured",
+                },
+                "scan_errors": {
+                    "total_scans": total_scans,
+                    "error_scans": error_scans,
+                    "error_rate": rate(error_scans, total_scans),
+                    "skills_latest_scan_error": latest_error,
+                },
+                "vuln_check": ctx.osv_state().check.label(),
+            });
+            if json {
+                print_json(&out);
+            } else {
+                println!(
+                    "Gate report (local only): {approved} approved / {quarantined} quarantined / {pending} pending"
+                );
+                println!(
+                    "Scan errors: {error_scans}/{total_scans} scans, {latest_error} skill(s) latest-scan error"
+                );
+                println!(
+                    "Baselines: {base_approved} approved with baseline, {base_quarantined} quarantined with baseline; verdicts changed by baseline: not_measured"
+                );
+                for r in out["top_reject_rules"].as_array().unwrap() {
+                    println!(
+                        "  {} x{} ({} skill(s))",
+                        r["rule"].as_str().unwrap_or_default(),
+                        r["count"],
+                        r["skills"].as_array().map(|a| a.len()).unwrap_or(0)
+                    );
+                }
+            }
+            Ok(0)
         }
         Command::Changes { repo_slug } => {
             let ctx = Ctx::open(cli.data_dir.as_deref(), json)?;

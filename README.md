@@ -262,6 +262,7 @@ phantomskill search "<keywords>"
 phantomskill doctor
 phantomskill update                     # local freshness only, no network
 phantomskill update --check             # query official release manifest once; never auto-updates
+phantomskill report                     # local gate calibration (opt-in logging.local_analytics)
 phantomskill mcp serve                  # MCP STDIO server for your agent
 ```
 
