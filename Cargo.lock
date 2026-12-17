@@ -2529,7 +2529,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "phantomskill-cli"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "clap",
  "flate2",
@@ -2551,7 +2551,7 @@ dependencies = [
 
 [[package]]
 name = "phantomskill-core"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "lzma-rust2",
@@ -2565,7 +2565,7 @@ dependencies = [
 
 [[package]]
 name = "phantomskill-embed"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "fastembed",
  "phantomskill-core",
@@ -2573,7 +2573,7 @@ dependencies = [
 
 [[package]]
 name = "phantomskill-index"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "phantomskill-core",
  "serde",
@@ -2582,7 +2582,7 @@ dependencies = [
 
 [[package]]
 name = "phantomskill-mcp"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "phantomskill-core",
  "phantomskill-embed",
@@ -2598,7 +2598,7 @@ dependencies = [
 
 [[package]]
 name = "phantomskill-route"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "phantomskill-core",
  "serde",
@@ -2607,7 +2607,7 @@ dependencies = [
 
 [[package]]
 name = "phantomskill-security"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "phantomskill-core",
@@ -2619,7 +2619,7 @@ dependencies = [
 
 [[package]]
 name = "phantomskill-store"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "phantomskill-core",
  "rusqlite",
@@ -2629,7 +2629,7 @@ dependencies = [
 
 [[package]]
 name = "phantomskill-sync"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "gix",

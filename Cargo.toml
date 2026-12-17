@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/fhria5/phantomskill"
@@ -29,14 +29,14 @@ tar = "0.4"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
 clap = { version = "4", features = ["derive"] }
-phantomskill-core = { version = "0.2.1", path = "crates/phantom-core" }
-phantomskill-store = { version = "0.2.1", path = "crates/phantom-store" }
-phantomskill-security = { version = "0.2.1", path = "crates/phantom-security" }
-phantomskill-index = { version = "0.2.1", path = "crates/phantom-index" }
-phantomskill-sync = { version = "0.2.1", path = "crates/phantom-sync" }
-phantomskill-embed = { version = "0.2.1", path = "crates/phantom-embed" }
-phantomskill-route = { version = "0.2.1", path = "crates/phantom-route" }
-phantomskill-mcp = { version = "0.2.1", path = "crates/phantom-mcp" }
+phantomskill-core = { version = "0.3.0", path = "crates/phantom-core" }
+phantomskill-store = { version = "0.3.0", path = "crates/phantom-store" }
+phantomskill-security = { version = "0.3.0", path = "crates/phantom-security" }
+phantomskill-index = { version = "0.3.0", path = "crates/phantom-index" }
+phantomskill-sync = { version = "0.3.0", path = "crates/phantom-sync" }
+phantomskill-embed = { version = "0.3.0", path = "crates/phantom-embed" }
+phantomskill-route = { version = "0.3.0", path = "crates/phantom-route" }
+phantomskill-mcp = { version = "0.3.0", path = "crates/phantom-mcp" }
 
 # Distribusi ramping: strip simbol + LTO penuh + satu codegen unit.
 # panic tetap unwind (abort ditolak: mengubah perilaku saat panic di MCP).
