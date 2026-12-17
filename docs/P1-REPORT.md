@@ -1,9 +1,9 @@
-# P1 Report — batches A+B (2026-12-17)
+# P1 Report — batches A–F (2026-12-17)
 
 Local only: no push, no release, no version change (still 0.2.2).
 Plan: `docs/P1-PLAN.md`, on top of P0 commit 376c319.
-Honest numbers unchanged: held-out routing 60.7% (not re-measured —
-routing untouched in A+B), starter quarantine 23.5% (8/35) after
+Honest numbers unchanged: held-out routing 60.7% (re-measured in batch D,
+unchanged; see below), starter quarantine 23.5% (8/35) after
 baselines, before and after batch B (measured below).
 
 Measurement setup (all batches): debug binary, this sandbox, separate
@@ -126,10 +126,145 @@ measurement, no code change needed).
 - `cargo fmt --all -- --check`: clean after formatting the touched
   security crate file.
 
+## Batch C — Batch review UX: done
+
+Commit `43dd0cc`.
+
+- `quarantine list` (text and `--json`): old skill fields kept
+  (additive) plus verdict, reasons, rules, finding counts, and compact
+  findings (rule/category/severity/hard/source/file/line/location/
+  message) from the stored `scan_reports` findings, classified with
+  the same `classify_findings` as the gate/inspect. A scan for an old
+  content hash is marked `scan_stale` and its findings are not
+  presented as current evidence.
+- `quarantine report`: grouped by rule (count, hard/non-hard,
+  categories, affected skills, evidence locations; missing locations
+  stay "not reported", never invented), schema
+  `quarantine-report/1`. `--export <path>` on both `list` and
+  `report` writes the JSON to a file (parent dirs created); that file
+  is the only write these commands make.
+- No auto-override: override path unchanged (human-only, `--reason`
+  required, audit-logged); integration test proves list/report/export
+  leave overrides untouched and override without reason still fails.
+- Real-data smoke on a copy of the batch A/B DB (`/tmp/p1-with`):
+  8 quarantined, grouped e.g. AST4 ×14 (4 skills, evidence
+  `scripts/accept_changes.py:68`), INCOMPLETE-ANALYSIS ×6 hard,
+  E2 ×5 hard (evidence `scripts/office/soffice.py:33`).
+
+## Batch D — Routing relevance: done
+
+Commit `caac3c7`.
+
+- Light query expansion: general English synonym map (deck→slides,
+  excel→spreadsheet, debug→debugging, …) on top of the ID→EN bridge;
+  expanded tokens feed trigger-phrase/tag/keyword layers
+  (trigger-tag expansion). Two guardrails found by tests/measurement:
+  skill *name* matching uses base tokens only (saying "excel" is not
+  naming the "spreadsheet" skill), and negative triggers match on
+  base tokens only (synonyms must not create a negative hit the user
+  never said; ID bridge still applies). A `workflow→process` synonym
+  was removed after it turned a held-out no_match task into a wrong
+  `selected`.
+- `top_candidates`: additive RouteOutcome/route_json field, always
+  the top 3 with scores, reasons, layers, confidence — including on
+  `no_match`. `skills`/`status` meanings unchanged except the rule
+  below. CLI text shows closest candidates on no_match, labelled not
+  selected.
+- Behavior change (documented in README): best score below
+  `confidence_threshold` (0.55 default) with no keyword/trigger hit
+  on the top candidate (embedding-only similarity) is now `no_match`
+  instead of a weak suggestion. Weak candidates (0.35–0.55) with a
+  keyword/trigger hit remain `suggestions` as before.
+- Benchmark fixture: `crates/phantom-route/tests/fixtures/
+  benchmark20.json` (20 tasks, known-relevant skills, synthetic
+  16-candidate set, no embeddings): **precision@1 20/20 = 100%,
+  top-3 20/20 = 100%**. Synthetic fixture only — not a corpus claim.
+- Held-out re-measured, same harness/method as
+  `docs/ROUTING-KEBUTUHAN-MURNI-REPORT.md` (`fase3/route_eval.py`
+  logic, MCP STDIO, debug binary) on a fresh copy of the fase3 data
+  dir (DB+config+model; original untouched), before and after:
+  before **17/28 = 60.7% top-1, 20/28 = 71.4% top-3**, no_match
+  correct 5/8 (reproduces the published figure exactly); after
+  **17/28 = 60.7% top-1, 20/28 = 71.4% top-3**, no_match correct
+  **6/8**. No held-out regression; the one status change on a usable
+  task was a wrong weak suggestion becoming `no_match` (target was
+  not in the returned skills either way).
+
+## Batch E — Policy routable vs fully_verified: done
+
+Commit `37d14c9`.
+
+- Definition from stored data: a skill is `fully_verified` when the
+  latest scan for its current content hash has verdict `pass` and
+  `osv_mode` at scan time was `online`, or `local-snapshot` with the
+  snapshot still fresh now. Snapshot age at scan time is not stored
+  in `scan_reports`, so freshness is evaluated at routing time (same
+  as inspect); `local-fallback` (`vuln_check=not_run`), missing, and
+  stale-hash scans are never fully_verified.
+- Config `security.require_fully_verified`, **default false** =
+  current behavior preserved (pass verdict routable, including
+  `vuln_check=not_run`). Documented in README; exposed in
+  `phantom_status` and `doctor` (with a warning when the policy is on
+  but current vuln data is not fresh).
+- Enforcement in one place (`PhantomService::routable`) used by
+  `approved_candidates` (route/search/index) and the load path
+  (approved-but-not-fully-verified load is refused with a policy
+  error, no content). CLI route goes through the same service.
+- Human override: a quarantined skill with an active human override
+  stays routable/loadable under the policy, still flagged
+  `overridden`. Rationale: override is already an explicit,
+  reason-required, audit-logged human decision that supersedes the
+  gate; the policy does not silently cancel it. Owner can revisit.
+- Tests: not_run skill routable+loadable by default, excluded+
+  refused with policy on, routable again after an online-vuln scan;
+  override routable under policy; config default/parse/legacy.
+
+## Batch F — Provenance and updates: done (proposal) / done (check)
+
+Commit `0f071b6`.
+
+- `docs/PROVENANCE-PROPOSAL.md`: cosign keyless vs key pair vs SLSA/
+  GitHub attestations, artifacts covered (binary, scanner, model,
+  baselines, manifest, installers), phased installer verify/warn
+  (warn now → verify-when-possible → fail-closed), bootstrap honesty,
+  and the owner decisions needed (option, exact identity to pin,
+  Rekor, installer fail-closed trade-off, mirror override). No
+  signing implementation, no invented identity/key.
+- `phantomskill update`: local freshness only, **no network** —
+  binary/scanner/model/baselines installed version + age, corpus
+  repos (last sync/commit/age) + skill counts, `vuln_check`; release
+  status `unknown`, never claimed up-to-date.
+  `phantomskill update --check`: explicit user action fetches the
+  official release `manifest.json` once (same host allowlist as
+  init; `--manifest-url` for mirrors/testing) and reports per
+  component `up_to_date` / `update_available` / `newer_than_release`
+  / `not_installed` / `unknown` (package SHA match wins; non-numeric
+  versions without a SHA match stay `unknown`). Network failure =
+  `unknown` + error + exit 2. Never downloads packages, never
+  auto-updates (`auto_update: false` in JSON).
+- Signature-absent warnings (warning only, not failure): install.sh,
+  install.ps1, `init` download summary, and `update` output all state
+  that no cosign/SLSA signature is published/verified yet and
+  integrity is SHA-256 against the same-release manifest only.
+
+## Tests (C–F)
+
+- `cargo test --workspace`: **135 passed, 0 failed** (A+B: 124;
+  +2 C unit, +1 C integration, +2 D unit, +1 D benchmark,
+  +1 E config, +2 E service, +1 F unit, +1 F integration).
+- `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+- `cargo fmt --all -- --check`: clean. `sh -n install.sh`: ok
+  (install.ps1 not executed — no PowerShell here; change is one
+  Write-Host line mirroring install.sh).
+
 ## Remaining / not done
 
-- Batches C–F not started (this pass was A+B only).
+- Nothing in C–F is blocked. Owner decisions: provenance option +
+  identity (batch F proposal), whether human override should also be
+  subject to `require_fully_verified` (batch E, currently exempt),
+  and the batch A combo-leg baseline residual.
 - claude-api still times out SkillSpector at the 300s cap in every
-  full sync; that is pre-existing and unchanged by A+B.
-- The combo-leg baseline residual in batch A is documented above for
-  an owner decision; no behavior change was made.
+  full sync; pre-existing, unchanged by A–F.
+- No push, no release, no version change (still 0.2.2). Local
+  commits only: A `4f84aa8`, B `422769b`, C `43dd0cc`, D `caac3c7`,
+  E `37d14c9`, F `0f071b6`.
